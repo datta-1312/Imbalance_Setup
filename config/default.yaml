@@ -155,7 +155,7 @@ universe:
   symbols_allowlist: []                 # empty = whole F&O universe
 
 broker:
-  adapter: kite                         # kite | replay | synthetic
+  adapter: kite                         # kite (Zerodha) | angel (Angel One SmartAPI)
   kite:
     api_key_env: KITE_API_KEY
     api_secret_env: KITE_API_SECRET
@@ -171,6 +171,29 @@ broker:
     reconnect_max_delay_seconds: 30.0
     historical_requests_per_second: 3.0
     quote_batch_size: 500
+  angel:
+    api_key_env: ANGEL_API_KEY
+    client_code_env: ANGEL_CLIENT_CODE
+    pin_env: ANGEL_PIN
+    totp_secret_env: ANGEL_TOTP_SECRET  # optional: the TOTP key shown when enabling TOTP; enables automatic login
+    session_file: data/secrets/angel_session.json
+    api_root: https://apiconnect.angelone.in
+    ws_url: wss://smartapisocket.angelone.in/smart-stream
+    scrip_master_url: https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json
+    ws_auth_bearer: true                # websocket Authorization header as "Bearer <jwt>" (false: raw jwt)
+    subscription_mode: 3                # 3 = snap quote: LTP, ATP, volume, OI, 5-level depth
+    max_tokens_per_connection: 1000
+    max_connections: 3
+    futures_volume_unit: units          # units | lots (verify against your feed)
+    heartbeat_interval_seconds: 10.0    # client sends "ping", server answers "pong"
+    heartbeat_timeout_seconds: 30.0
+    reconnect_initial_delay_seconds: 1.0
+    reconnect_max_delay_seconds: 30.0
+    historical_requests_per_second: 2.0
+    historical_days_per_request: 30     # 1-minute candles per request
+    quote_batch_size: 50
+    local_ip: 127.0.0.1                 # sent in X-ClientLocalIP
+    public_ip: 127.0.0.1                # sent in X-ClientPublicIP; set your public IP if login is refused
 
 alerts:
   dedupe_window_seconds: 120
@@ -202,7 +225,7 @@ bus:
   channel_prefix: imbalance
 
 api:
-  host: 0.0.0.0
+  host: 127.0.0.1                       # this machine only; config/compose.yaml uses 0.0.0.0
   port: 8000
   static_dir: dashboard/dist
   snapshot_interval_seconds: 1.0

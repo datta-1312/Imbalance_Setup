@@ -1,12 +1,12 @@
 """Command line: ``imbalance <command>``.
 
-  live        daily live screener (Kite Connect), dashboard on :8000
-  login       exchange a Kite request token for today's access token
+  live        daily live screener (Zerodha Kite or Angel One), dashboard on :8000
+  login       today's broker login (Kite request token or Angel One TOTP)
   demo        synthetic market through the real engine + dashboard (no broker needed)
   replay      replay a recorded day (fast, or time-scaled with the dashboard)
   backtest    candle or recorded-tick backtest with metrics and comparisons
   universe    build and print today's universe from an instrument dump
-  history     download 1-minute history from Kite for backtests
+  history     download 1-minute history from the broker for backtests
   paper-report paper-trading gate from the live event logs
   check-config validate the YAML configuration
 """
@@ -49,6 +49,31 @@ def _setup_logging(level: str, as_json: bool = False) -> None:
 
 def _today() -> date:
     return datetime.now(IST).date()
+
+
+def load_dotenv(path: str | Path = ".env") -> list[str]:
+    """Read KEY=VALUE lines from a .env file into the environment. Variables
+    already set win; empty values are ignored. Returns the names loaded."""
+    p = Path(path)
+    if not p.is_file():
+        return []
+    loaded = []
+    for line in p.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, _, val = line.partition("=")
+        key, val = key.strip(), val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        elif " #" in val:
+            val = val.split(" #", 1)[0].rstrip()
+        if key and val and key not in os.environ:
+            os.environ[key] = val
+            loaded.append(key)
+    return loaded
 
 
 async def _serve(app, host: str, port: int):
@@ -137,9 +162,9 @@ async def cmd_replay(args) -> int:
 
 # --------------------------------------------------------------------------- live
 async def cmd_live(args) -> int:
-    from .adapters.kite import KiteRest, KiteTicker
     from .alerts import TelegramSender
     from .api import AppState, create_app
+    from .brokers import make_rest
     from .bus import InMemoryBus, RedisBus
     from .calendar import DayInfo, TradingCalendar
     from .daily import prepare_live_day, save_day_reference
@@ -148,13 +173,19 @@ async def cmd_live(args) -> int:
 
     cfgm = ConfigManager(args.config)
     cfg = cfgm.config
-    kc = cfg.broker.kite
-    rest = KiteRest(kc)
-    if not rest.api_key:
-        print(f"set {kc.api_key_env} and {kc.api_secret_env} in the environment", file=sys.stderr)
+    try:
+        rest = make_rest(cfg, args.broker)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
         return 2
-    state = AppState(cfgm, kite_rest=rest)
-    server_task, _ = await _serve(create_app(state), args.host or cfg.api.host, args.port or cfg.api.port)
+    missing = rest.missing_credentials()
+    if missing:
+        print(f"{rest.label}: set {', '.join(missing)} in the environment or in a .env file", file=sys.stderr)
+        return 2
+    state = AppState(cfgm, broker=rest)
+    host, port = args.host or cfg.api.host, args.port or cfg.api.port
+    server_task, _ = await _serve(create_app(state), host, port)
+    print(f"Screener ({rest.label}) on http://{'localhost' if host in ('0.0.0.0', '127.0.0.1') else host}:{port}")
     redis_url = os.environ.get(cfg.bus.redis_url_env)
     bus = RedisBus(redis_url, cfg.bus.channel_prefix) if (cfg.bus.backend == "redis" and redis_url) else InMemoryBus()
     store = open_store(cfg.storage.candle_backend, cfg.storage.sqlite_path,
@@ -179,12 +210,20 @@ async def cmd_live(args) -> int:
             state.status, state.message = "waiting", f"start-up routine at {cfg.session.startup_time} IST"
             await asyncio.sleep(min(600.0, startup - now))
             continue
-        # daily login: access tokens expire every day
+        # daily login: broker sessions expire every day
+        notified = False
         while rest.load_session(today) is None:
+            if await rest.auto_login(today):
+                break
             state.status = "login_required"
-            state.message = "Kite login required: open /kite/login (or run `imbalance login`)"
-            if telegram:
-                telegram.enqueue(f"SYSTEM: Kite login required for {today}. Open the screener's /kite/login.")
+            state.message = f"{rest.label} login required: open {rest.login_path} (or run `imbalance login`)"
+            if not notified:
+                print(f"{rest.label} login required: open http://localhost:{port}{rest.login_path} "
+                      f"or run `imbalance login` in another terminal")
+                if telegram:
+                    telegram.enqueue(f"SYSTEM: {rest.label} login required for {today}. "
+                                     f"Open the screener's {rest.login_path}.")
+                notified = True
             try:
                 await asyncio.wait_for(state.login_event.wait(), timeout=30.0)
             except asyncio.TimeoutError:
@@ -200,7 +239,7 @@ async def cmd_live(args) -> int:
             continue
         save_day_reference(cfg.storage.data_dir, universe, baselines)
         day = DayInfo.build(today, cfg.session, calendar, events)
-        ticker = KiteTicker(rest.api_key, rest.access_token or "", kc)
+        ticker = rest.make_ticker()
         await ticker.subscribe(universe.tokens())
         rt = Runtime(cfgm, universe, baselines, day, ticker, live=True, candle_store=store, bus=bus,
                      telegram=None)
@@ -220,10 +259,27 @@ async def cmd_live(args) -> int:
 
 
 async def cmd_login(args) -> int:
-    from .adapters.kite import KiteRest
+    from .brokers import make_rest
 
     cfg = ConfigManager(args.config).config
-    rest = KiteRest(cfg.broker.kite)
+    rest = make_rest(cfg, args.broker)
+    missing = rest.missing_credentials()
+    if missing:
+        print(f"{rest.label}: set {', '.join(missing)} in the environment or in a .env file", file=sys.stderr)
+        return 2
+    if rest.name == "angel":
+        code = args.totp
+        if not code and not rest.totp_secret:
+            code = input("6-digit TOTP from your authenticator app: ").strip()
+        try:
+            await rest.login(code)
+        except Exception as exc:
+            print(f"Angel One login failed: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            await rest.aclose()
+        print(f"saved today's Angel One session to {rest.save_session()}")
+        return 0
     if not args.request_token:
         print("1. Open this URL and log in:\n   " + rest.login_url())
         print("2. Copy request_token from the redirect URL and run:\n   imbalance login --request-token <token>")
@@ -239,24 +295,36 @@ async def cmd_login(args) -> int:
     return 0
 
 
+async def _ensure_session(rest) -> bool:
+    today = _today()
+    if rest.load_session(today) is not None or await rest.auto_login(today):
+        return True
+    print(f"no {rest.label} session today; run `imbalance login` first", file=sys.stderr)
+    return False
+
+
 async def cmd_universe(args) -> int:
     from .calendar import TradingCalendar
     from .instruments import build_universe, load_ban_list, parse_instrument_master
 
     cfg = ConfigManager(args.config).config
     if args.instruments:
-        text = Path(args.instruments).read_text(encoding="utf-8")
+        path = Path(args.instruments)
+        if path.suffix.lower() == ".json":
+            from .adapters.angel import parse_scrip_master
+            rows = parse_scrip_master(json.loads(path.read_text(encoding="utf-8")))
+        else:
+            rows = parse_instrument_master(path.read_text(encoding="utf-8"))
     else:
-        from .adapters.kite import KiteRest
-        rest = KiteRest(cfg.broker.kite)
-        if rest.load_session(_today()) is None:
-            print("no Kite session today; pass --instruments <dump.csv> or run `imbalance login`", file=sys.stderr)
+        from .brokers import make_rest
+        rest = make_rest(cfg, args.broker)
+        if rest.name == "kite" and not await _ensure_session(rest):
             return 2
-        text = await rest.instruments_csv()
+        rows = await rest.instrument_rows(Path(cfg.storage.data_dir) / "reference", _today())
+        await rest.aclose()
     d = date.fromisoformat(args.date) if args.date else _today()
     ban, src = load_ban_list(cfg.universe, fetch=not args.offline)
-    u = build_universe(parse_instrument_master(text), d, TradingCalendar.from_config(cfg.calendar), ban,
-                       cfg.base_params(), cfg.universe)
+    u = build_universe(rows, d, TradingCalendar.from_config(cfg.calendar), ban, cfg.base_params(), cfg.universe)
     kinds: dict[str, int] = {}
     for i in u.instruments.values():
         kinds[i.kind.value] = kinds.get(i.kind.value, 0) + 1
@@ -268,20 +336,23 @@ async def cmd_universe(args) -> int:
 
 
 async def cmd_history(args) -> int:
-    from .adapters.kite import KiteRest
     from .backtest.data import save_history
+    from .brokers import make_rest
 
     cfg = ConfigManager(args.config).config
-    rest = KiteRest(cfg.broker.kite)
-    if rest.load_session(_today()) is None:
-        print("no Kite session today; run `imbalance login` first", file=sys.stderr)
+    rest = make_rest(cfg, args.broker)
+    if not await _ensure_session(rest):
         return 2
     universe = json.loads(Path(args.universe).read_text(encoding="utf-8"))
     end = datetime.now(IST).replace(tzinfo=None)
     start = end - timedelta(days=args.days)
     out = Path(args.out or Path(cfg.storage.data_dir) / "history")
     for raw in universe["instruments"]:
-        rows = await rest.historical(raw["token"], start, end, "minute", oi=raw["kind"] != "EQ")
+        try:
+            rows = await rest.historical(raw["token"], start, end, "minute", oi=raw["kind"] != "EQ")
+        except Exception as exc:
+            print(f"{raw['symbol']}: failed ({exc})")
+            continue
         save_history(out, raw, rows)
         print(f"{raw['symbol']}: {len(rows)} candles")
     await rest.aclose()
@@ -346,16 +417,20 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--config", default=None, help="YAML config (default config/default.yaml)")
     ap.add_argument("--log-level", default="info")
     ap.add_argument("--log-json", action="store_true", help="structured JSON log lines")
+    ap.add_argument("--env-file", default=".env", help="file with KEY=VALUE credentials (default .env)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("live", help="run the live screener (Kite Connect)")
+    p = sub.add_parser("live", help="run the live screener (Zerodha Kite or Angel One)")
+    p.add_argument("--broker", choices=["kite", "angel"], default=None, help="default: broker.adapter in the config")
     p.add_argument("--host", default=None)
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--daemon", action="store_true", help="keep running across trading days")
     p.add_argument("--now", action="store_true", help="skip waiting for the start-up time")
 
-    p = sub.add_parser("login", help="Kite login: print the URL or exchange a request token")
-    p.add_argument("--request-token", default=None, help="request_token or the full redirect URL")
+    p = sub.add_parser("login", help="today's broker login (Kite request token or Angel One TOTP)")
+    p.add_argument("--broker", choices=["kite", "angel"], default=None)
+    p.add_argument("--request-token", default=None, help="Kite: request_token or the full redirect URL")
+    p.add_argument("--totp", default=None, help="Angel One: 6-digit code from your authenticator app")
 
     p = sub.add_parser("demo", help="synthetic market + dashboard (no broker needed)")
     p.add_argument("--stocks", type=int, default=40)
@@ -382,12 +457,15 @@ def build_parser() -> argparse.ArgumentParser:
     add_backtest_args(p)
 
     p = sub.add_parser("universe", help="build today's universe")
-    p.add_argument("--instruments", default=None, help="instrument dump CSV (else fetched from Kite)")
+    p.add_argument("--broker", choices=["kite", "angel"], default=None)
+    p.add_argument("--instruments", default=None,
+                   help="instrument dump: Kite CSV or Angel One JSON (else downloaded from the broker)")
     p.add_argument("--date", default=None)
     p.add_argument("--offline", action="store_true", help="do not fetch the ban list")
     p.add_argument("--out", default=None)
 
-    p = sub.add_parser("history", help="download 1-minute history from Kite")
+    p = sub.add_parser("history", help="download 1-minute history from the broker")
+    p.add_argument("--broker", choices=["kite", "angel"], default=None)
     p.add_argument("--universe", required=True, help="universe JSON (from `imbalance universe --out`)")
     p.add_argument("--days", type=int, default=365)
     p.add_argument("--out", default=None)
@@ -404,6 +482,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _setup_logging(args.log_level, args.log_json)
+    loaded = load_dotenv(args.env_file)
+    if loaded:
+        log.info("loaded %s from %s", ", ".join(loaded), args.env_file)
     if args.cmd == "check-config":
         return cmd_check_config(args)
     if args.cmd == "paper-report":

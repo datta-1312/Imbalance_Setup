@@ -28,7 +28,7 @@ class Processor:
         self.engine = ScreenerEngine(config, universe, baselines, day, mode=mode)
         params = cfg.base_params()
         self.builder = CandleBuilder(universe.instruments, day.session, stale_after_s=params.stale_after_seconds,
-                                     futures_volume_in_lots=cfg.broker.kite.futures_volume_unit == "lots")
+                                     futures_volume_in_lots=cfg.broker.futures_volume_in_lots)
         self.day = day
         self.on_candles = on_candles
         self._last_stale_check = 0.0

@@ -14,7 +14,7 @@ from pathlib import Path
 from .baseline import Baseline, BaselineStore, MinuteBar, build_baseline, typical_turnover_cr
 from .calendar import EventCalendar, SessionRules, TradingCalendar
 from .config import AppConfig, Params
-from .instruments import Universe, build_universe, load_ban_list, parse_instrument_master
+from .instruments import Universe, build_universe, load_ban_list
 from .models import Instrument, Kind
 from .storage.candles import CandleStore, sessions_from_store
 from .timeutil import IST, ist_date, minute_of_day
@@ -68,9 +68,7 @@ async def prepare_live_day(cfg: AppConfig, today: date, rest, store: CandleStore
     events = EventCalendar.load(cfg.calendar.events_file)
     ref = Path(cfg.storage.data_dir) / "reference"
     ref.mkdir(parents=True, exist_ok=True)
-    csv_text = await rest.instruments_csv()
-    (ref / f"instruments-{today.isoformat()}.csv").write_text(csv_text, encoding="utf-8")
-    rows = parse_instrument_master(csv_text)
+    rows = await rest.instrument_rows(ref, today)          # broker's instrument master, cached per day
     ban, src = await asyncio.to_thread(load_ban_list, cfg.universe)
     prelim = build_universe(rows, today, calendar, ban, params, cfg.universe)
     session = SessionRules(cfg.session, calendar.special_session(today))
@@ -78,7 +76,7 @@ async def prepare_live_day(cfg: AppConfig, today: date, rest, store: CandleStore
     baselines = bstore.load(today)
     if baselines is None:
         baselines = await build_baselines(prelim, today, calendar, params, session, rest, store,
-                                          cfg.broker.kite.futures_volume_unit == "lots")
+                                          cfg.broker.futures_volume_in_lots)
         bstore.save(today, baselines)
     bands = await rest.price_bands([i for i in prelim.instruments.values() if i.kind != Kind.IDX])
     universe = build_universe(rows, today, calendar, ban, params, cfg.universe,

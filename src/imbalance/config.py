@@ -223,9 +223,43 @@ class KiteConfig(_Strict):
     quote_batch_size: int = 500
 
 
+class AngelConfig(_Strict):
+    """Angel One SmartAPI. Credentials come from environment variables (or .env)."""
+
+    api_key_env: str = "ANGEL_API_KEY"
+    client_code_env: str = "ANGEL_CLIENT_CODE"
+    pin_env: str = "ANGEL_PIN"
+    totp_secret_env: str = "ANGEL_TOTP_SECRET"    # optional: enables automatic daily login
+    session_file: str = "data/secrets/angel_session.json"
+    api_root: str = "https://apiconnect.angelone.in"
+    ws_url: str = "wss://smartapisocket.angelone.in/smart-stream"
+    scrip_master_url: str = "https://margincalculator.angelone.in/OpenAPI_File/files/OpenAPIScripMaster.json"
+    ws_auth_bearer: bool = True                    # send "Bearer <jwt>" in the websocket Authorization header
+    subscription_mode: int = Field(3, ge=1, le=3)  # 3 = snap quote (LTP, ATP, volume, OI, 5-level depth)
+    max_tokens_per_connection: int = 1000
+    max_connections: int = 3
+    futures_volume_unit: Literal["units", "lots"] = "units"
+    heartbeat_interval_seconds: float = 10.0
+    heartbeat_timeout_seconds: float = 30.0
+    reconnect_initial_delay_seconds: float = 1.0
+    reconnect_max_delay_seconds: float = 30.0
+    historical_requests_per_second: float = 2.0
+    historical_days_per_request: int = 30
+    quote_batch_size: int = 50
+    local_ip: str = "127.0.0.1"
+    public_ip: str = "127.0.0.1"
+
+
 class BrokerConfig(_Strict):
-    adapter: Literal["kite", "replay", "synthetic"] = "kite"
+    adapter: Literal["kite", "angel", "replay", "synthetic"] = "kite"
     kite: KiteConfig = KiteConfig()
+    angel: AngelConfig = AngelConfig()
+
+    @property
+    def futures_volume_in_lots(self) -> bool:
+        """The active broker reports futures volume in lots (else units)."""
+        b = self.angel if self.adapter == "angel" else self.kite
+        return b.futures_volume_unit == "lots"
 
 
 class TelegramConfig(_Strict):
@@ -265,7 +299,7 @@ class BusConfig(_Strict):
 
 
 class ApiConfig(_Strict):
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8000
     static_dir: str = "dashboard/dist"
     snapshot_interval_seconds: float = 1.0

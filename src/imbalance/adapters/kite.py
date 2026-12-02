@@ -245,6 +245,10 @@ class KiteRest:
     """Minimal Kite Connect REST client: login session, instrument dump, quotes
     (price bands), historical candles. Rate-limited for the historical API."""
 
+    name = "kite"
+    label = "Zerodha Kite"
+    login_path = "/kite/login"
+
     def __init__(self, cfg: KiteConfig, api_key: str | None = None, api_secret: str | None = None,
                  access_token: str | None = None, transport=None):
         import httpx
@@ -308,7 +312,26 @@ class KiteRest:
             raise RuntimeError(f"kite error {r.status_code}: {data.get('error_type')}: {data.get('message')}")
         return data["data"]
 
+    def missing_credentials(self) -> list[str]:
+        need = {self.cfg.api_key_env: self.api_key, self.cfg.api_secret_env: self.api_secret}
+        return [k for k, v in need.items() if not v]
+
+    async def auto_login(self, today: date | None = None) -> bool:
+        """Kite needs an interactive login every day; nothing to do automatically."""
+        return False
+
+    def make_ticker(self, clock=time.time) -> "KiteTicker":
+        return KiteTicker(self.api_key, self.access_token or "", self.cfg, clock=clock)
+
     # -- data -----------------------------------------------------------------
+    async def instrument_rows(self, ref_dir: str | Path, today: date) -> list[dict]:
+        """Today's instrument dump, saved under ``ref_dir`` for the record."""
+        csv_text = await self.instruments_csv()
+        ref = Path(ref_dir)
+        ref.mkdir(parents=True, exist_ok=True)
+        (ref / f"instruments-{today.isoformat()}.csv").write_text(csv_text, encoding="utf-8")
+        return parse_instrument_master(csv_text)
+
     async def instruments_csv(self) -> str:
         r = await self._client.get("/instruments", headers=self._headers())
         r.raise_for_status()
