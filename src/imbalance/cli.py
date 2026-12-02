@@ -7,6 +7,7 @@
   backtest    candle or recorded-tick backtest with metrics and comparisons
   universe    build and print today's universe from an instrument dump
   history     download 1-minute history from the broker for backtests
+  credentials keep broker/Telegram credentials in Windows Credential Manager
   paper-report paper-trading gate from the live event logs
   check-config validate the YAML configuration
 """
@@ -24,6 +25,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .config import ConfigManager
+from .credentials import get_credential
 from .timeutil import IST, at, ist_date, parse_hhmm
 
 log = logging.getLogger("imbalance")
@@ -180,16 +182,17 @@ async def cmd_live(args) -> int:
         return 2
     missing = rest.missing_credentials()
     if missing:
-        print(f"{rest.label}: set {', '.join(missing)} in the environment or in a .env file", file=sys.stderr)
+        print(f"{rest.label}: set {', '.join(missing)} in .env, or run "
+              f"`imbalance credentials set --broker {rest.name}`", file=sys.stderr)
         return 2
     state = AppState(cfgm, broker=rest)
     host, port = args.host or cfg.api.host, args.port or cfg.api.port
     server_task, _ = await _serve(create_app(state), host, port)
     print(f"Screener ({rest.label}) on http://{'localhost' if host in ('0.0.0.0', '127.0.0.1') else host}:{port}")
-    redis_url = os.environ.get(cfg.bus.redis_url_env)
+    redis_url = get_credential(cfg.bus.redis_url_env)
     bus = RedisBus(redis_url, cfg.bus.channel_prefix) if (cfg.bus.backend == "redis" and redis_url) else InMemoryBus()
     store = open_store(cfg.storage.candle_backend, cfg.storage.sqlite_path,
-                       os.environ.get(cfg.storage.postgres_dsn_env))
+                       get_credential(cfg.storage.postgres_dsn_env) or None)
     telegram = TelegramSender.from_config(cfg.alerts.telegram)
     tg_task = asyncio.create_task(telegram.run()) if telegram else None
     calendar = TradingCalendar.from_config(cfg.calendar)
@@ -265,7 +268,8 @@ async def cmd_login(args) -> int:
     rest = make_rest(cfg, args.broker)
     missing = rest.missing_credentials()
     if missing:
-        print(f"{rest.label}: set {', '.join(missing)} in the environment or in a .env file", file=sys.stderr)
+        print(f"{rest.label}: set {', '.join(missing)} in .env, or run "
+              f"`imbalance credentials set --broker {rest.name}`", file=sys.stderr)
         return 2
     if rest.name == "angel":
         code = args.totp
@@ -402,6 +406,109 @@ def cmd_paper_report(args) -> int:
     return 0
 
 
+def cmd_credentials(args) -> int:
+    """Keep broker/Telegram credentials in the OS credential store (Windows
+    Credential Manager on Windows) instead of plain text in .env."""
+    import getpass
+
+    from . import credentials as cr
+
+    cfg = ConfigManager(args.config).config
+    groups = cr.credential_groups(cfg)
+    if args.name:
+        known = next((s for g in groups.values() for s in g if s.name == args.name), None)
+        selected = {"": [known or cr.CredentialSpec(args.name, args.name, hidden=True, required=True)]}
+    elif args.group:
+        if args.group not in groups:
+            print("api.auth_token_env is empty in the config, so there is no dashboard API token to store",
+                  file=sys.stderr)
+            return 2
+        selected = {args.group: groups[args.group]}
+    else:
+        selected = groups
+    specs = [s for g in selected.values() for s in g]
+
+    if args.action == "status":
+        print(f"Credential store: {cr.store_name()}")
+        width = max(len(s.name) for s in specs)
+        for group, items in selected.items():
+            if group:
+                print(f"{cr.GROUP_TITLES.get(group, group)}:")
+            for s in items:
+                source = cr.credential_source(s.name)
+                if source == "missing":
+                    source = "not set" if s.required else "not set (optional)"
+                print(f"  {s.name:<{width}}  {source:<26}  {s.label}")
+        print("A value in the environment or .env takes precedence over the credential store.")
+        return 0
+
+    if not (args.name or args.group):
+        print(f"say which credentials to {args.action}: --broker angel|kite, --telegram, --api-token "
+              "or --name NAME", file=sys.stderr)
+        return 2
+    if not cr.keyring_installed():
+        print('The "keyring" package is not installed; run: pip install -e ".[dev]"', file=sys.stderr)
+        return 2
+    if not cr.store_available():
+        print("No secure credential store is available on this system, so credentials have to stay in .env "
+              "(on Windows this uses Credential Manager and works out of the box).", file=sys.stderr)
+        return 2
+
+    if args.action == "delete":
+        for s in specs:
+            print(f"  {s.name}: {'removed' if cr.delete_credential(s.name) else 'not stored'}")
+        return 0
+
+    print(f"Saving to {cr.store_name()}. Typing is hidden for secret values; press Enter to keep the "
+          "current value.")
+    saved: list[str] = []
+    try:
+        for s in specs:
+            from_env = os.environ.get(s.name, "")
+            current = from_env or cr.stored_credential(s.name) or ""
+            if s.note:
+                print(f"  {s.note}")
+            if from_env:
+                hint = "Enter = keep the value in .env" if s.name in cr.DOTENV_KEYS else \
+                    "Enter = keep the environment value"
+            else:
+                hint = "Enter = keep the saved value" if current else ("required" if s.required else "Enter = skip")
+            prompt = f"{s.label} [{hint}]: "
+            value = (getpass.getpass(prompt) if s.hidden else input(prompt)).strip() or current
+            if not value:
+                if s.required:
+                    print(f"  {s.name} is required; nothing saved for it.")
+                continue
+            try:
+                cr.store_credential(s.name, value)
+                ok = cr.stored_credential(s.name) == value
+            except Exception as exc:
+                print(f"  could not save {s.name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+                ok = False
+            if not ok:
+                print(f"{s.name} was not saved; nothing was removed from {args.env_file}.", file=sys.stderr)
+                return 1
+            saved.append(s.name)
+    except (KeyboardInterrupt, EOFError):
+        print(f"\ncancelled; saved so far: {', '.join(saved) or 'none'}")
+        return 130
+    print(f"Saved {len(saved)} credential(s): {', '.join(saved) or 'none'}.")
+    in_dotenv = cr.dotenv_names_with_values(args.env_file, saved)
+    if in_dotenv:
+        answer = input(f"Remove these values from {args.env_file} now ({', '.join(in_dotenv)})? [Y/n] ")
+        if answer.strip().lower() in ("", "y", "yes"):
+            cleared = cr.clear_from_dotenv(args.env_file, in_dotenv)
+            print(f"Cleared from {args.env_file}: {', '.join(cleared) or 'nothing'}. "
+                  "The screener now reads them from the credential store.")
+        else:
+            print(f"Left in {args.env_file}; values there take precedence over the credential store.")
+    overridden = [n for n in saved if os.environ.get(n) and n not in cr.DOTENV_KEYS]
+    if overridden:
+        print(f"Note: {', '.join(overridden)} also set as environment variable(s), which take precedence; "
+              "remove them to use the stored values.")
+    return 0
+
+
 def cmd_check_config(args) -> int:
     mgr = ConfigManager(args.config)
     cfg = mgr.config
@@ -470,6 +577,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--days", type=int, default=365)
     p.add_argument("--out", default=None)
 
+    p = sub.add_parser("credentials", help="keep credentials in Windows Credential Manager instead of .env")
+    p.add_argument("action", choices=["status", "set", "delete"])
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--broker", dest="group", choices=["angel", "kite"])
+    g.add_argument("--telegram", dest="group", action="store_const", const="telegram")
+    g.add_argument("--api-token", dest="group", action="store_const", const="api")
+    g.add_argument("--name", default=None, help="one credential by its variable name, e.g. ANGEL_PIN")
+
     p = sub.add_parser("paper-report", help="paper-trading gate from live event logs")
     p.add_argument("--events", default=None, help="event log directory (default storage.event_log_dir)")
     p.add_argument("--from", dest="start", default=None)
@@ -483,10 +598,15 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _setup_logging(args.log_level, args.log_json)
     loaded = load_dotenv(args.env_file)
+    from . import credentials
+
+    credentials.DOTENV_KEYS = set(loaded)
     if loaded:
         log.info("loaded %s from %s", ", ".join(loaded), args.env_file)
     if args.cmd == "check-config":
         return cmd_check_config(args)
+    if args.cmd == "credentials":
+        return cmd_credentials(args)
     if args.cmd == "paper-report":
         return cmd_paper_report(args)
     fn = {"live": cmd_live, "login": cmd_login, "demo": cmd_demo, "replay": cmd_replay, "backtest": cmd_backtest,

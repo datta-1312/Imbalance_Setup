@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..config import KiteConfig
+from ..credentials import get_credential
 from ..instruments import parse_instrument_master
 from ..models import Tick
 from ..timeutil import IST
@@ -254,8 +255,8 @@ class KiteRest:
         import httpx
 
         self.cfg = cfg
-        self.api_key = api_key or os.environ.get(cfg.api_key_env, "")
-        self.api_secret = api_secret or os.environ.get(cfg.api_secret_env, "")
+        self.api_key = api_key or get_credential(cfg.api_key_env)
+        self.api_secret = api_secret or get_credential(cfg.api_secret_env)
         self.access_token = access_token
         self._client = httpx.AsyncClient(base_url=cfg.api_root, timeout=30.0, transport=transport)
         self._last_hist = 0.0
