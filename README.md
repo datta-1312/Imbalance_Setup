@@ -45,7 +45,9 @@ are relaxed so entries keep flowing (`--keep-guardrails` keeps them).
 The screener supports two brokers' market data: **Angel One SmartAPI** and **Zerodha Kite
 Connect**. Pick one with `broker.adapter` in the config or `--broker angel|kite` on the
 command line. Credentials go in a `.env` file in the folder you run `imbalance` from
-(copy `.env.example`); it is read automatically and never committed.
+(copy `.env.example`); it is read automatically and never committed. To keep them out of
+plain text, move them into Windows Credential Manager afterwards (see
+[Keeping credentials out of .env](#keeping-credentials-out-of-env)).
 
 ### Angel One (SmartAPI)
 
@@ -87,6 +89,25 @@ size looks right (≈200 F&O stocks), ticks arrive, and futures volume units
    the screener shows a banner and sends a Telegram reminder). From a terminal,
    `imbalance login` prints the login URL and `imbalance login --request-token <url>` saves
    the session.
+
+### Keeping credentials out of .env
+
+Instead of leaving the API key, client ID and PIN in `.env` as plain text, keep them in the
+operating system's credential store (Windows Credential Manager; the Keychain on macOS):
+
+```bash
+imbalance credentials set --broker angel
+```
+
+It asks for each value with typing hidden (press Enter to keep the value already in `.env`),
+saves them, then offers to blank those values in `.env`. `imbalance credentials status` shows
+where each credential is read from without printing any value; `--telegram`, `--api-token` and
+`--name NAME` store the others, and `imbalance credentials delete --broker angel` removes
+them. A value in `.env` or the environment still takes precedence over the stored one. The
+entries appear in Control Panel → Credential Manager → Windows Credentials as
+`imbalance-screener:<NAME>`. Windows encrypts them with your login, so other users of the PC
+can't read them, but programs running under your own account can. Docker has no credential
+store, so there they stay in `.env`.
 
 ### What happens each morning
 

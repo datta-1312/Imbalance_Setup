@@ -1,0 +1,212 @@
+"""Credentials in the OS credential store (Windows Credential Manager via keyring)."""
+
+from __future__ import annotations
+
+import os
+
+import keyring
+import keyring.errors
+import pytest
+from keyring.backend import KeyringBackend
+from keyring.backends import fail
+
+from imbalance import credentials as cr
+from imbalance.adapters.angel import AngelRest
+from imbalance.cli import load_dotenv, main
+from imbalance.config import AngelConfig
+
+ANGEL = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PIN", "ANGEL_TOTP_SECRET")
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    """Run from an empty folder (so the CLI never reads a real .env) and undo
+    whatever the CLI loads into the environment."""
+    monkeypatch.chdir(tmp_path)
+    for k in ANGEL:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(cr, "DOTENV_KEYS", set())
+    saved = dict(os.environ)
+    yield
+    for k in set(os.environ) - set(saved):
+        del os.environ[k]
+    os.environ.update(saved)
+
+
+@pytest.fixture
+def store(credential_store):
+    return credential_store
+
+
+def test_lookup_order_env_then_store(store, monkeypatch):
+    assert cr.get_credential("ANGEL_PIN") == ""
+    cr.store_credential("ANGEL_PIN", "4321")
+    assert store.data[("imbalance-screener:ANGEL_PIN", "ANGEL_PIN")] == "4321"   # one entry per credential
+    assert cr.get_credential("ANGEL_PIN") == "4321"
+    assert cr.credential_source("ANGEL_PIN") != "missing"
+    monkeypatch.setenv("ANGEL_PIN", "9999")                     # the environment / .env wins
+    assert cr.get_credential("ANGEL_PIN") == "9999"
+    assert cr.credential_source("ANGEL_PIN") == "environment variable"
+    monkeypatch.delenv("ANGEL_PIN")
+    assert cr.delete_credential("ANGEL_PIN") and not cr.delete_credential("ANGEL_PIN")
+    assert cr.get_credential("ANGEL_PIN") == ""
+
+
+def test_angel_adapter_reads_the_store(store):
+    for k, v in zip(ANGEL[:3], ("KEY", "A1234567", "1111")):
+        cr.store_credential(k, v)
+    rest = AngelRest(AngelConfig())
+    assert (rest.api_key, rest.client_code, rest.pin, rest.totp_secret) == ("KEY", "A1234567", "1111", "")
+    assert rest.missing_credentials() == []
+
+
+def test_set_flow_moves_values_out_of_dotenv(store, tmp_path, monkeypatch, capsys):
+    env = tmp_path / ".env"
+    env.write_text("# Angel One\nANGEL_API_KEY=key-from-env\nANGEL_CLIENT_CODE=A1234567\nANGEL_PIN=1111\n"
+                   "ANGEL_TOTP_SECRET=\nTELEGRAM_CHAT_ID=42\n", encoding="utf-8")
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    hidden = iter(["", "2222", ""])     # API key: keep .env value; PIN: new value; TOTP secret: skip
+    visible = iter(["", "y"])           # client ID: keep .env value; then confirm clearing .env
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(hidden))
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(visible))
+    assert main(["credentials", "set", "--broker", "angel"]) == 0
+    assert cr.stored_credential("ANGEL_API_KEY") == "key-from-env"
+    assert cr.stored_credential("ANGEL_CLIENT_CODE") == "A1234567"
+    assert cr.stored_credential("ANGEL_PIN") == "2222"
+    assert cr.stored_credential("ANGEL_TOTP_SECRET") is None
+    text = env.read_text(encoding="utf-8")
+    assert "ANGEL_API_KEY=\n" in text and "ANGEL_CLIENT_CODE=\n" in text and "ANGEL_PIN=\n" in text
+    assert "# Angel One" in text and "TELEGRAM_CHAT_ID=42" in text      # everything else untouched
+    out = capsys.readouterr().out
+    assert "key-from-env" not in out and "2222" not in out and "1111" not in out
+    # a fresh start reads the credentials from the store, not from .env
+    for k in ANGEL + ("TELEGRAM_CHAT_ID",):
+        os.environ.pop(k, None)
+    assert load_dotenv(env) == ["TELEGRAM_CHAT_ID"]
+    rest = AngelRest(AngelConfig())
+    assert (rest.api_key, rest.client_code, rest.pin) == ("key-from-env", "A1234567", "2222")
+
+
+def test_status_and_delete_never_print_values(store, monkeypatch, capsys):
+    cr.store_credential("ANGEL_PIN", "5555")
+    assert main(["credentials", "status", "--broker", "angel"]) == 0
+    out = capsys.readouterr().out
+    assert "5555" not in out and "ANGEL_PIN" in out and "not set" in out
+    assert main(["credentials", "delete", "--name", "ANGEL_PIN"]) == 0
+    assert cr.stored_credential("ANGEL_PIN") is None
+
+
+def test_without_a_store(capsys):
+    keyring.set_keyring(fail.Keyring())         # the conftest fixture restores the store afterwards
+    assert not cr.store_available() and cr.get_credential("ANGEL_PIN") == ""
+    assert cr.credential_source("ANGEL_PIN") == "missing"
+    assert main(["credentials", "set", "--broker", "angel"]) == 2
+    assert "No secure credential store" in capsys.readouterr().err
+
+
+def test_clear_from_dotenv_keeps_other_lines(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("﻿export ANGEL_PIN=1\n# ANGEL_PIN=commented\nOTHER=x\n", encoding="utf-8")
+    assert cr.clear_from_dotenv(env, ["ANGEL_PIN"]) == ["ANGEL_PIN"]
+    assert env.read_text(encoding="utf-8") == "ANGEL_PIN=\n# ANGEL_PIN=commented\nOTHER=x\n"
+    assert cr.clear_from_dotenv(tmp_path / "missing", ["ANGEL_PIN"]) == []
+
+
+def test_declining_keeps_dotenv_and_says_it_wins(store, tmp_path, monkeypatch, capsys):
+    env = tmp_path / ".env"
+    env.write_text("ANGEL_PIN=1111\n", encoding="utf-8")
+    answers = iter(["", "n"])                       # PIN: keep the .env value; then keep .env as it is
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert main(["credentials", "set", "--name", "ANGEL_PIN"]) == 0
+    assert cr.stored_credential("ANGEL_PIN") == "1111"
+    assert env.read_text(encoding="utf-8") == "ANGEL_PIN=1111\n"
+    assert "take precedence" in capsys.readouterr().out
+
+
+def test_failed_save_leaves_dotenv_alone(store, tmp_path, monkeypatch, capsys):
+    env = tmp_path / ".env"
+    env.write_text("ANGEL_PIN=1111\n", encoding="utf-8")
+
+    def refuse(service, username, password):
+        raise keyring.errors.PasswordSetError("store locked")
+
+    monkeypatch.setattr(store, "set_password", refuse)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": "")
+    assert main(["credentials", "set", "--name", "ANGEL_PIN"]) == 1
+    assert env.read_text(encoding="utf-8") == "ANGEL_PIN=1111\n"
+    err = capsys.readouterr().err
+    assert "store locked" in err and "1111" not in err
+
+
+def test_ctrl_c_and_targetless_delete(store, monkeypatch, capsys):
+    def interrupt(prompt=""):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("getpass.getpass", interrupt)
+    assert main(["credentials", "set", "--broker", "angel"]) == 130
+    cr.store_credential("ANGEL_PIN", "5555")
+    assert main(["credentials", "delete"]) == 2                 # never wipes everything by default
+    assert cr.stored_credential("ANGEL_PIN") == "5555"
+
+
+def test_status_groups_and_optional(store, capsys):
+    cr.store_credential("ANGEL_API_KEY", "k")
+    assert main(["credentials", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "Angel One:" in out and "Zerodha Kite:" in out and "Telegram alerts:" in out
+    assert "not set (optional)" in out                          # the TOTP secret
+
+
+def test_dotenv_names_with_values(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text('A=1\nB=\nC=""\n# D=4\nexport E=5\nF\n', encoding="utf-8")
+    assert cr.dotenv_names_with_values(env, "ABCDEF") == ["A", "E"]
+
+
+def test_keyring_not_installed(monkeypatch, capsys):
+    monkeypatch.setattr(cr, "_keyring", lambda: None)
+    assert cr.get_credential("ANGEL_PIN") == "" and cr.store_name() == "none available"
+    assert main(["credentials", "set", "--broker", "angel"]) == 2
+    assert "pip install" in capsys.readouterr().err
+
+
+class WindowsLikeKeyring(KeyringBackend):
+    """Behaves like keyring's WinVaultKeyring: overwriting an entry first copies
+    the old value to a second entry named "user@service"."""
+
+    priority = 1
+
+    def __init__(self):
+        super().__init__()
+        self.data: dict[str, tuple[str, str]] = {}       # target -> (user, value)
+
+    def get_password(self, service, username):
+        for target in (service, f"{username}@{service}"):
+            if target in self.data and self.data[target][0] == username:
+                return self.data[target][1]
+        return None
+
+    def set_password(self, service, username, password):
+        if service in self.data:
+            user, old = self.data[service]
+            self.data[f"{user}@{service}"] = (user, old)
+        self.data[service] = (username, password)
+
+    def delete_password(self, service, username):
+        targets = [t for t in (service, f"{username}@{service}") if self.data.get(t, ("",))[0] == username]
+        if not targets:
+            raise keyring.errors.PasswordDeleteError(service)
+        for t in targets:
+            del self.data[t]
+
+
+def test_changing_a_value_leaves_no_old_copy():
+    win = WindowsLikeKeyring()
+    keyring.set_keyring(win)                    # the conftest fixture restores the store afterwards
+    cr.store_credential("ANGEL_PIN", "1111")
+    cr.store_credential("ANGEL_PIN", "2222")    # a new PIN
+    cr.store_credential("ANGEL_PIN", "2222")    # unchanged: nothing written
+    assert win.data == {"imbalance-screener:ANGEL_PIN": ("ANGEL_PIN", "2222")}
+    assert cr.get_credential("ANGEL_PIN") == "2222"
+    assert cr.delete_credential("ANGEL_PIN") and win.data == {}

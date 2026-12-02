@@ -8,7 +8,6 @@ import asyncio
 import html
 import json
 import logging
-import os
 import secrets
 from pathlib import Path
 from typing import Any
@@ -20,6 +19,7 @@ from pydantic import BaseModel, ValidationError
 
 from .. import __version__
 from ..config import ConfigManager, Params
+from ..credentials import get_credential
 from ..engine.types import _clean
 from .params_meta import PARAM_META
 
@@ -90,7 +90,7 @@ def create_app(state: AppState) -> FastAPI:
 
     def require_auth(request: Request) -> None:
         env = state.cfgm.config.api.auth_token_env
-        token = os.environ.get(env) if env else None
+        token = get_credential(env) if env else None
         if not token:
             return
         got = request.headers.get("authorization", "")

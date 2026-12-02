@@ -1,16 +1,16 @@
 """Telegram delivery with rate limiting and 429 back-off. The bot token is read
-from the environment and never logged."""
+from the environment, .env or the OS credential store, and never logged."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 
 import httpx
 
 from ..config import TelegramConfig
+from ..credentials import get_credential
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ class TelegramSender:
     def from_config(cls, cfg: TelegramConfig) -> "TelegramSender | None":
         if not cfg.enabled:
             return None
-        token, chat = os.environ.get(cfg.bot_token_env), os.environ.get(cfg.chat_id_env)
+        token, chat = get_credential(cfg.bot_token_env), get_credential(cfg.chat_id_env)
         if not token or not chat:
             log.warning("telegram enabled but %s / %s not set; telegram alerts disabled",
                         cfg.bot_token_env, cfg.chat_id_env)

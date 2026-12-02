@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
 from ..config import AngelConfig
+from ..credentials import get_credential
 from ..models import Instrument, Tick
 from ..timeutil import IST
 from .base import MarketDataAdapter
@@ -217,7 +218,8 @@ def _mac() -> str:
 
 class AngelRest:
     """Login (PIN + TOTP), session file, instrument master, quotes (price
-    bands) and 1-minute history. Credentials come from the environment."""
+    bands) and 1-minute history. Credentials come from the environment, .env
+    or the OS credential store (see ``imbalance credentials``)."""
 
     name = "angel"
     label = "Angel One"
@@ -228,10 +230,10 @@ class AngelRest:
         import httpx
 
         self.cfg = cfg
-        self.api_key = api_key if api_key is not None else os.environ.get(cfg.api_key_env, "")
-        self.client_code = client_code if client_code is not None else os.environ.get(cfg.client_code_env, "")
-        self.pin = pin if pin is not None else os.environ.get(cfg.pin_env, "")
-        self.totp_secret = totp_secret if totp_secret is not None else os.environ.get(cfg.totp_secret_env, "")
+        self.api_key = api_key if api_key is not None else get_credential(cfg.api_key_env)
+        self.client_code = client_code if client_code is not None else get_credential(cfg.client_code_env)
+        self.pin = pin if pin is not None else get_credential(cfg.pin_env)
+        self.totp_secret = totp_secret if totp_secret is not None else get_credential(cfg.totp_secret_env)
         self.jwt: str | None = None
         self.refresh_token: str | None = None
         self.feed_token: str | None = None
