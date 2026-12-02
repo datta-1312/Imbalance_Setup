@@ -439,6 +439,11 @@ def cmd_credentials(args) -> int:
                 if source == "missing":
                     source = "not set" if s.required else "not set (optional)"
                 print(f"  {s.name:<{width}}  {source:<26}  {s.label}")
+                value = cr.get_credential(s.name) if s.check else ""
+                if value and s.check(value):
+                    pad = " " * (width + 4)
+                    print(f"{pad}^ ignored: {s.check(value)}")
+                    print(f"{pad}  fix it with: imbalance credentials set --name {s.name}")
         print("A value in the environment or .env takes precedence over the credential store.")
         return 0
 
@@ -462,20 +467,41 @@ def cmd_credentials(args) -> int:
     print(f"Saving to {cr.store_name()}. Typing is hidden for secret values; press Enter to keep the "
           "current value.")
     saved: list[str] = []
+    unusable_in_dotenv: list[str] = []
     try:
         for s in specs:
             from_env = os.environ.get(s.name, "")
-            current = from_env or cr.stored_credential(s.name) or ""
+            stored = cr.stored_credential(s.name) or ""
+            current = from_env or stored
+            in_dotenv_file = bool(from_env) and s.name in cr.DOTENV_KEYS
             if s.note:
                 print(f"  {s.note}")
-            if from_env:
-                hint = "Enter = keep the value in .env" if s.name in cr.DOTENV_KEYS else \
-                    "Enter = keep the environment value"
+            bad = s.check(current) if (s.check and current) else None
+            if bad:
+                where = args.env_file if in_dotenv_file else ("an environment variable" if from_env
+                                                              else cr.store_name())
+                print(f"  The current {s.name} (in {where}) is not usable: {bad}.")
+                current = ""
+            if current and from_env:
+                hint = "Enter = keep the value in .env" if in_dotenv_file else "Enter = keep the environment value"
+            elif current:
+                hint = "Enter = keep the saved value"
             else:
-                hint = "Enter = keep the saved value" if current else ("required" if s.required else "Enter = skip")
+                hint = "required" if s.required else "Enter = skip"
             prompt = f"{s.label} [{hint}]: "
-            value = (getpass.getpass(prompt) if s.hidden else input(prompt)).strip() or current
+            while True:
+                value = (getpass.getpass(prompt) if s.hidden else input(prompt)).strip() or current
+                problem = s.check(value) if (s.check and value) else None
+                if not problem:
+                    break
+                print(f"  Not saved: {problem}. Try again, or press Enter to "
+                      f"{'skip' if not s.required else 'leave it'}.")
             if not value:
+                if bad and stored and not from_env:
+                    cr.delete_credential(s.name)
+                    print(f"  Removed the unusable {s.name} from {cr.store_name()}.")
+                elif bad and in_dotenv_file:
+                    unusable_in_dotenv.append(s.name)
                 if s.required:
                     print(f"  {s.name} is required; nothing saved for it.")
                 continue
@@ -493,13 +519,14 @@ def cmd_credentials(args) -> int:
         print(f"\ncancelled; saved so far: {', '.join(saved) or 'none'}")
         return 130
     print(f"Saved {len(saved)} credential(s): {', '.join(saved) or 'none'}.")
-    in_dotenv = cr.dotenv_names_with_values(args.env_file, saved)
+    in_dotenv = cr.dotenv_names_with_values(args.env_file, saved + unusable_in_dotenv)
     if in_dotenv:
         answer = input(f"Remove these values from {args.env_file} now ({', '.join(in_dotenv)})? [Y/n] ")
         if answer.strip().lower() in ("", "y", "yes"):
             cleared = cr.clear_from_dotenv(args.env_file, in_dotenv)
-            print(f"Cleared from {args.env_file}: {', '.join(cleared) or 'nothing'}. "
-                  "The screener now reads them from the credential store.")
+            moved = any(n in saved for n in cleared)
+            print(f"Cleared from {args.env_file}: {', '.join(cleared) or 'nothing'}."
+                  + (" The screener now reads them from the credential store." if moved else ""))
         else:
             print(f"Left in {args.env_file}; values there take precedence over the credential store.")
     overridden = [n for n in saved if os.environ.get(n) and n not in cr.DOTENV_KEYS]

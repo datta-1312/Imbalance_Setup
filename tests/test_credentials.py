@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 
+import httpx
 import keyring
 import keyring.errors
 import pytest
@@ -11,7 +14,7 @@ from keyring.backend import KeyringBackend
 from keyring.backends import fail
 
 from imbalance import credentials as cr
-from imbalance.adapters.angel import AngelRest
+from imbalance.adapters.angel import AngelRest, LoginRequired
 from imbalance.cli import load_dotenv, main
 from imbalance.config import AngelConfig
 
@@ -21,16 +24,20 @@ ANGEL = ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PIN", "ANGEL_TOTP_SECRET")
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     """Run from an empty folder (so the CLI never reads a real .env) and undo
-    whatever the CLI loads into the environment."""
+    whatever the CLI loads into the environment or does to logging."""
     monkeypatch.chdir(tmp_path)
     for k in ANGEL:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(cr, "DOTENV_KEYS", set())
     saved = dict(os.environ)
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
     yield
     for k in set(os.environ) - set(saved):
         del os.environ[k]
     os.environ.update(saved)
+    root.handlers[:] = handlers
+    root.setLevel(level)
 
 
 @pytest.fixture
@@ -210,3 +217,76 @@ def test_changing_a_value_leaves_no_old_copy():
     assert win.data == {"imbalance-screener:ANGEL_PIN": ("ANGEL_PIN", "2222")}
     assert cr.get_credential("ANGEL_PIN") == "2222"
     assert cr.delete_credential("ANGEL_PIN") and win.data == {}
+
+
+# ------------------------------------------------- a wrong TOTP secret (e.g. the 6-digit code)
+def test_totp_secret_problem():
+    for wrong in ("123456", "654 321", "1234", "A1234567", "JBSWY3DP", "otpauth://totp/x?secret=JBSW"):
+        assert cr.totp_secret_problem(wrong), wrong
+    for right in ("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "gezd gnbv gy3t qojq", "JBSWY3DPEHPK3PXP===="):
+        assert cr.totp_secret_problem(right) is None, right
+
+
+def test_set_rejects_the_6_digit_code_as_the_secret(store, monkeypatch, capsys):
+    answers = iter(["123456", "jbsw y3dp ehpk 3pxp"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
+    assert main(["credentials", "set", "--name", "ANGEL_TOTP_SECRET"]) == 0
+    assert cr.stored_credential("ANGEL_TOTP_SECRET") == "jbsw y3dp ehpk 3pxp"
+    out = capsys.readouterr().out
+    assert "Not saved: that looks like a code from your authenticator app" in out and "123456" not in out
+
+
+def test_set_removes_an_unusable_stored_secret(store, monkeypatch, capsys):
+    cr.store_credential("ANGEL_TOTP_SECRET", "123456")
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": "")
+    assert main(["credentials", "set", "--name", "ANGEL_TOTP_SECRET"]) == 0
+    assert cr.stored_credential("ANGEL_TOTP_SECRET") is None
+    out = capsys.readouterr().out
+    assert "is not usable" in out and "Removed the unusable ANGEL_TOTP_SECRET" in out
+
+
+def test_unusable_secret_in_dotenv_is_offered_for_clearing(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("ANGEL_TOTP_SECRET=123456\nANGEL_PIN=1111\n", encoding="utf-8")
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": "")
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    assert main(["credentials", "set", "--name", "ANGEL_TOTP_SECRET"]) == 0
+    assert env.read_text(encoding="utf-8") == "ANGEL_TOTP_SECRET=\nANGEL_PIN=1111\n"
+
+
+def test_status_flags_an_unusable_secret(store, capsys):
+    cr.store_credential("ANGEL_TOTP_SECRET", "123456")
+    assert main(["credentials", "status", "--broker", "angel"]) == 0
+    out = capsys.readouterr().out
+    assert "ignored" in out and "credentials set --name ANGEL_TOTP_SECRET" in out and "123456" not in out
+
+
+async def test_adapter_ignores_an_unusable_secret(store, tmp_path, caplog):
+    cr.store_credential("ANGEL_TOTP_SECRET", "123456")
+    with caplog.at_level(logging.WARNING, logger="imbalance.adapters.angel"):
+        rest = AngelRest(AngelConfig(session_file=str(tmp_path / "s.json")), api_key="k", client_code="c",
+                         pin="p", transport=httpx.MockTransport(lambda req: httpx.Response(500)))
+    assert rest.totp_secret == "" and "ignoring ANGEL_TOTP_SECRET" in caplog.text and "123456" not in caplog.text
+    with pytest.raises(LoginRequired):              # asks for the code instead of "Non-base32 digit found"
+        await rest.login()
+    assert not await rest.auto_login()
+    await rest.aclose()
+
+
+def test_login_asks_for_the_code_when_the_saved_secret_is_unusable(store, tmp_path, monkeypatch, capsys):
+    for k, v in (("ANGEL_API_KEY", "KEY"), ("ANGEL_CLIENT_CODE", "A1234567"), ("ANGEL_PIN", "1111"),
+                 ("ANGEL_TOTP_SECRET", "123456")):          # the 6-digit code saved by mistake
+        cr.store_credential(k, v)
+    sent = []
+
+    def handler(req):
+        sent.append(json.loads(req.content)["totp"])
+        return httpx.Response(200, json={"status": True, "data": {"jwtToken": "J", "refreshToken": "R",
+                                                                  "feedToken": "F"}})
+
+    monkeypatch.setattr("imbalance.brokers.make_rest", lambda cfg, name=None: AngelRest(
+        AngelConfig(session_file=str(tmp_path / "s.json")), transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr("builtins.input", lambda prompt="": "654321")
+    assert main(["login", "--broker", "angel"]) == 0
+    assert sent == ["654321"]
+    assert "ignoring ANGEL_TOTP_SECRET" in capsys.readouterr().err
