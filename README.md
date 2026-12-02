@@ -152,6 +152,41 @@ weights. Changes are picked up without a restart.
 Reference data: `data/reference/events.csv` (results, ex-dates, index events, halts) and
 `holidays.csv`; see [data/reference/README.md](data/reference/README.md).
 
+## Following up on screened setups
+
+To see how effective the screening is, every setup the screener confirms (Surge 1 onwards)
+is followed on its signal day (D0) and the next 5 trading days (`followup.days`).
+
+- **What is measured:** each day's close in the setup's direction, from the entry price, or
+  from the Surge 1 close for setups that never reached an entry. A win is a close beyond that
+  price. Also measured: the best and worst move, and which of the stop, T1 and T2 was reached
+  first. For setups without an entry, the stop is the far end of the Surge 1 candle and the
+  targets use the same R multiples as the trade plan.
+- **Where to see it:** open **Follow-up** in the dashboard. It shows a summary grouped by
+  stage, grade, direction, EQ/FUT, OI reading or time of day, and every setup day by day.
+  **Download CSV** saves the setups with the values they were screened on, for a spreadsheet.
+- **When it updates:** `imbalance live` updates it after start-up (for earlier days) and
+  after the session (for the day's setups). It uses the candles the screener recorded, and
+  fetches the broker's history for days the screener did not run. The records are kept in
+  `data/followup.sqlite`.
+
+From a terminal:
+
+```bash
+imbalance followup update --broker angel
+```
+
+```bash
+imbalance followup report --by grade
+```
+
+```bash
+imbalance followup export --out followup.csv
+```
+
+`update` fetches missing days only when today's broker login exists; `report` groups by
+`stage`, `grade`, `direction`, `kind`, `oi` or `time`.
+
 ## Backtesting, replay and the paper-trading gate
 
 The backtest calls the same engine as live mode.

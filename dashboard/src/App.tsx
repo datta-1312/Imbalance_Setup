@@ -8,8 +8,10 @@ import { ArchiveTable, EntryTable, Panel, PullbackTable, Surge1Table } from "./c
 import { AlertFeed, Toasts } from "./components/Alerts";
 import { DetailDrawer, type DetailTarget } from "./components/DetailDrawer";
 import { HealthModal, SettingsModal } from "./components/Modals";
+import { FollowUp } from "./components/FollowUp";
 
 type KindFilter = "ALL" | "EQ" | "FUT";
+type View = "live" | "followup";
 const GRADE_RANK: Record<string, number> = { A: 3, B: 2, C: 1 };
 
 function load<T>(key: string, fallback: T): T {
@@ -35,6 +37,7 @@ export default function App() {
     load("imbalance.theme", window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark"));
   const [kind, setKind] = useState<KindFilter>(() => load("imbalance.kind", "ALL"));
   const [minGrade, setMinGrade] = useState<string>(() => load("imbalance.minGrade", "C"));
+  const [view, setView] = useState<View>(() => load("imbalance.view", "live"));
   const [query, setQuery] = useState("");
   const [detail, setDetail] = useState<DetailTarget | null>(null);
   const [modal, setModal] = useState<"settings" | "health" | null>(null);
@@ -48,6 +51,7 @@ export default function App() {
   }, [theme]);
   useEffect(() => save("imbalance.kind", kind), [kind]);
   useEffect(() => save("imbalance.minGrade", minGrade), [minGrade]);
+  useEffect(() => save("imbalance.view", view), [view]);
   useEffect(() => {
     if (snapshot?.health?.alerts?.muted) setMuted(new Set(snapshot.health.alerts.muted));
   }, [snapshot?.health?.alerts?.muted?.join(",")]);
@@ -103,6 +107,10 @@ export default function App() {
         <div className="banner">Market-data feed disconnected — reconnecting. Candles spanning the gap cannot trigger.</div>
       )}
       <div className="toolbar">
+        <div className="seg" role="group" aria-label="View">
+          <button className={view === "live" ? "on" : ""} onClick={() => setView("live")}>Live screener</button>
+          <button className={view === "followup" ? "on" : ""} onClick={() => setView("followup")}>Follow-up</button>
+        </div>
         <div className="seg" role="group" aria-label="Instrument filter">
           {(["ALL", "EQ", "FUT"] as KindFilter[]).map((k) => (
             <button key={k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>{k === "ALL" ? "EQ + FUT" : `${k} only`}</button>
@@ -115,13 +123,15 @@ export default function App() {
         </div>
         <input className="search" placeholder="Filter symbol…" value={query} onChange={(e) => setQuery(e.target.value)} />
         <span className="spacer" />
-        {snapshot && (
+        {snapshot && view === "live" && (
           <span className="faint">
             {snapshot.counts.scannable} of {snapshot.counts.instruments} instruments scanned · {snapshot.counts.live_setups} live setups · config {snapshot.config_version}
           </span>
         )}
       </div>
-      {!snapshot ? (
+      {view === "followup" ? (
+        <FollowUp pass={pass} />
+      ) : !snapshot ? (
         <div className="notice">{conn === "open" ? "Waiting for the first snapshot…" : "Connecting to the screener…"}</div>
       ) : (
         <div className="main">

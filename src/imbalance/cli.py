@@ -8,6 +8,7 @@
   universe    build and print today's universe from an instrument dump
   history     download 1-minute history from the broker for backtests
   credentials keep broker/Telegram credentials in Windows Credential Manager
+  followup    how screened setups did over the following trading days
   paper-report paper-trading gate from the live event logs
   check-config validate the YAML configuration
 """
@@ -186,6 +187,7 @@ async def cmd_live(args) -> int:
               f"`imbalance credentials set --broker {rest.name}`", file=sys.stderr)
         return 2
     state = AppState(cfgm, broker=rest)
+    followup = state.followup_store()
     host, port = args.host or cfg.api.host, args.port or cfg.api.port
     server_task, _ = await _serve(create_app(state), host, port)
     print(f"Screener ({rest.label}) on http://{'localhost' if host in ('0.0.0.0', '127.0.0.1') else host}:{port}")
@@ -249,8 +251,14 @@ async def cmd_live(args) -> int:
         rt.dispatcher.telegram = telegram
         state.runtime, state.status, state.message = rt, "running", None
         log.info("live: %d instruments (%d scannable)", len(universe.instruments), len(universe.scannable()))
+        # follow-up of earlier days' setups (fills days the screener did not record from the broker)
+        fu_task = asyncio.create_task(_run_followup(cfg, followup, store, rest)) if followup else None
         await rt.run(until_done=False)
         state.status, state.message = "closed", "session finished"
+        if followup is not None:
+            if fu_task is not None:
+                await fu_task
+            await _run_followup(cfg, followup, store, rest)      # today's setups and today's candles
         if not args.daemon:
             break
     if tg_task:
@@ -259,6 +267,71 @@ async def cmd_live(args) -> int:
         print("session finished; dashboard stays up for review. Ctrl-C to exit.")
         await server_task
     return 0
+
+
+async def _run_followup(cfg, fstore, store, rest) -> None:
+    from .followup import update_followup
+
+    try:
+        stats = await update_followup(cfg, fstore, store, rest)
+        log.info("follow-up: %d new setups, %d measured, %d broker requests, %d still followed",
+                 stats["added"], stats["measured"], stats["fetched"], stats["tracking"])
+    except Exception:
+        log.exception("follow-up update failed")
+
+
+async def cmd_followup(args) -> int:
+    """How the screened setups did over the following trading days."""
+    from .followup import FollowupStore, format_report, update_followup, write_csv
+    from .storage.candles import open_store
+
+    cfg = ConfigManager(args.config).config
+    since = date.fromisoformat(args.since) if args.since else None
+    fs = FollowupStore(cfg.followup.db_path)
+    try:
+        if args.action == "report":
+            print(format_report(fs.records(since), args.by, cfg.followup.days))
+            return 0
+        if args.action == "export":
+            n = write_csv(fs.records(since), args.out, cfg.followup.days)
+            print(f"wrote {n} setups to {args.out}")
+            return 0
+        rest = None if args.no_fetch else await _followup_broker(cfg, args.broker)
+        store = open_store(cfg.storage.candle_backend, cfg.storage.sqlite_path,
+                           get_credential(cfg.storage.postgres_dsn_env) or None)
+        try:
+            stats = await update_followup(cfg, fs, store, rest)
+        finally:
+            if store is not None:
+                store.close()
+            if rest is not None:
+                await rest.aclose()
+        def n(k: str, word: str) -> str:
+            return f"{stats[k]} {word}{'' if stats[k] == 1 else 's'}"
+
+        print(f"follow-up: {n('added', 'new setup')}, {stats['measured']} measured, {n('fetched', 'broker request')}; "
+              f"{stats['tracking']} still being followed"
+              + (f" ({stats['waiting']} waiting for a day's candles)" if stats["waiting"] else ""))
+        return 0
+    finally:
+        fs.close()
+
+
+async def _followup_broker(cfg, name: str | None):
+    """A logged-in broker client for days the screener did not record, or None."""
+    from .brokers import make_rest
+
+    try:
+        rest = make_rest(cfg, name)
+    except ValueError:
+        return None
+    today = _today()
+    if not rest.missing_credentials() and (rest.load_session(today) is not None or await rest.auto_login(today)):
+        return rest
+    print(f"No {rest.label} session today, so days the screener did not record are left for later "
+          f"(run `imbalance login --broker {rest.name}` first to fill them now).")
+    await rest.aclose()
+    return None
 
 
 async def cmd_login(args) -> int:
@@ -617,6 +690,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from", dest="start", default=None)
     p.add_argument("--to", dest="end", default=None)
 
+    p = sub.add_parser("followup", help="how screened setups did over the following trading days")
+    p.add_argument("action", choices=["update", "report", "export"])
+    p.add_argument("--broker", choices=["kite", "angel"], default=None,
+                   help="update: broker for days the screener did not record (needs today's login)")
+    p.add_argument("--no-fetch", action="store_true", help="update: use recorded candles only")
+    p.add_argument("--since", default=None, help="report/export: first signal day, YYYY-MM-DD")
+    p.add_argument("--by", default="stage", choices=["stage", "grade", "direction", "kind", "oi", "time"],
+                   help="report: how to group the setups")
+    p.add_argument("--out", default="followup.csv", help="export: CSV file to write")
+
     sub.add_parser("check-config", help="validate the configuration")
     return ap
 
@@ -637,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "paper-report":
         return cmd_paper_report(args)
     fn = {"live": cmd_live, "login": cmd_login, "demo": cmd_demo, "replay": cmd_replay, "backtest": cmd_backtest,
-          "universe": cmd_universe, "history": cmd_history}[args.cmd]
+          "universe": cmd_universe, "history": cmd_history, "followup": cmd_followup}[args.cmd]
     try:
         return asyncio.run(fn(args))
     except KeyboardInterrupt:

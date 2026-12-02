@@ -294,3 +294,56 @@ export interface ConfigPayload {
   meta: Record<string, ParamMeta>;
   telegram_enabled: boolean;
 }
+
+export type FollowupResult = "T2" | "T1" | "STOP" | "OPEN";
+
+export interface FollowupDay {
+  d: number;
+  date: string;
+  close?: number;
+  high?: number;
+  low?: number;
+  source: string;
+  missing?: boolean;
+}
+
+export interface FollowupRecord {
+  id: string;
+  date: string;
+  time: string;
+  token: number;
+  display: string;
+  kind: string;
+  direction: number;
+  stage: "S1" | "PULLBACK" | "ARMED" | "ENTRY";
+  grade: string | null;
+  score: number | null;
+  end_state: string | null;
+  end_reason: string | null;
+  ref: { price: number; ts: number; basis: "entry" | "s1_close"; stop: number | null; t1: number | null; t2: number | null; R: number | null };
+  outcome: {
+    close_pct: (number | null)[];
+    close_r: (number | null)[];
+    mfe_pct: number | null;
+    mae_pct: number | null;
+    mfe_r: number | null;
+    mae_r: number | null;
+    result: FollowupResult;
+    result_day: number | null;
+    ambiguous: boolean;
+  };
+  status: "tracking" | "complete";
+  horizon: number;
+  note: string | null;
+  features: Record<string, unknown> & { oi_reading?: string | null; tags?: string[] };
+  trade: { exit_reason: string | null; net_r: number | null } | null;
+  suppressed: string | null;
+  entry_time: string | null;
+  days: (FollowupDay | null)[];
+}
+
+export interface FollowupPayload {
+  enabled: boolean;
+  horizon: number;
+  records: FollowupRecord[];
+}
