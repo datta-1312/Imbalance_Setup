@@ -55,9 +55,9 @@ plain text, move them into Windows Credential Manager afterwards (see
    **TOTP** for your account (you'll see a QR code and a secret key; add it to an
    authenticator app).
 2. Fill in `.env`: `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE` (your Angel One client ID) and
-   `ANGEL_PIN`. Optionally add `ANGEL_TOTP_SECRET` (the secret key shown when you enabled
-   TOTP): with it the screener logs in by itself every morning; without it you type the
-   6-digit code each day. Anyone holding these values can log in to your account, so keep
+   `ANGEL_PIN`. Optionally add `ANGEL_TOTP_SECRET` (the secret key shown next to the QR code
+   when you enabled TOTP, not the 6-digit code): with it the screener logs in by itself every
+   morning; without it you type the 6-digit code each day. Anyone holding these values can log in to your account, so keep
    `.env` private.
 3. Start the screener (it waits for the 08:30 IST start-up routine; `--now` starts it right away):
 

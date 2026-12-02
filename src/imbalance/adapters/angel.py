@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable
 
 from ..config import AngelConfig
-from ..credentials import get_credential
+from ..credentials import get_credential, totp_secret_problem
 from ..models import Instrument, Tick
 from ..timeutil import IST
 from .base import MarketDataAdapter
@@ -86,7 +86,7 @@ def decode_token(token: int) -> tuple[int, str]:
 # --------------------------------------------------------------------------- TOTP (RFC 6238)
 def totp_now(secret: str, at: float | None = None, digits: int = 6, step: int = 30) -> str:
     """Time-based one-time password from a base32 secret (what authenticator apps show)."""
-    s = re.sub(r"\s+", "", secret).upper()
+    s = re.sub(r"[\s=]+", "", secret).upper()
     key = base64.b32decode(s + "=" * (-len(s) % 8))
     counter = int((time.time() if at is None else at) // step)
     mac = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
@@ -234,6 +234,12 @@ class AngelRest:
         self.client_code = client_code if client_code is not None else get_credential(cfg.client_code_env)
         self.pin = pin if pin is not None else get_credential(cfg.pin_env)
         self.totp_secret = totp_secret if totp_secret is not None else get_credential(cfg.totp_secret_env)
+        problem = totp_secret_problem(self.totp_secret) if self.totp_secret else None
+        if problem:
+            # e.g. the 6-digit code saved by mistake: ignore it so login asks for the code
+            log.warning("ignoring %s: %s. Type the 6-digit code at login instead, or fix it with "
+                        "`imbalance credentials set --name %s`", cfg.totp_secret_env, problem, cfg.totp_secret_env)
+            self.totp_secret = ""
         self.jwt: str | None = None
         self.refresh_token: str | None = None
         self.feed_token: str | None = None

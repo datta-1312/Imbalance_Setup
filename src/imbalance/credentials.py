@@ -9,11 +9,13 @@ or ``.env`` wins over the stored one. Values are never printed or logged.
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from .config import AppConfig
 
@@ -30,6 +32,7 @@ class CredentialSpec:
     hidden: bool       # never echoed while typing
     required: bool
     note: str = ""
+    check: Callable[[str], str | None] | None = None    # returns why a value is unusable, or None
 
 
 def _keyring():
@@ -39,6 +42,22 @@ def _keyring():
         return keyring
     except Exception:  # pragma: no cover - keyring is a declared dependency
         return None
+
+
+def totp_secret_problem(value: str) -> str | None:
+    """Why ``value`` can't be a TOTP secret key, or None if it looks like one.
+    The secret key is the base32 code shown next to the QR code when TOTP is
+    enabled (letters A-Z and digits 2-7), not a 6-digit code from the app."""
+    s = re.sub(r"[\s=]+", "", value).upper()
+    if s.isdigit():
+        return "that looks like a code from your authenticator app, not the secret key"
+    try:
+        base64.b32decode(s + "=" * (-len(s) % 8))
+    except ValueError:          # binascii.Error
+        return "that is not a TOTP secret key, which has only letters A-Z and digits 2-7"
+    if len(s) < 16:
+        return "that is too short for a TOTP secret key"
+    return None
 
 
 def keyring_installed() -> bool:
@@ -139,8 +158,11 @@ def credential_groups(cfg: AppConfig) -> dict[str, list[CredentialSpec]]:
             CredentialSpec(a.client_code_env, "Angel One client ID", hidden=False, required=True),
             CredentialSpec(a.pin_env, "Angel One PIN", hidden=True, required=True),
             CredentialSpec(a.totp_secret_env, "TOTP secret key (optional)", hidden=True, required=False,
-                           note="Storing it lets this PC log in without your phone; leave it empty to keep "
-                                "typing the 6-digit code each morning."),
+                           note="The TOTP secret key is the long code of letters and digits shown next to the "
+                                "QR code when you enabled TOTP, not the 6-digit code. Storing it lets this PC "
+                                "log in without your phone; press Enter to skip it and keep typing the 6-digit "
+                                "code each morning.",
+                           check=totp_secret_problem),
         ],
         "kite": [
             CredentialSpec(k.api_key_env, "Kite API key", hidden=True, required=True),
