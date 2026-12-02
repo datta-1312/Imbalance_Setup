@@ -2,7 +2,7 @@
 
 A real-time screener for the **imbalance setup** in NSE F&O stocks and their stock futures:
 an institution-sized Surge 1, a quiet pullback, then a Surge 2 that is the entry signal.
-It ingests live broker snapshots, builds 1-minute candles on exchange time, runs every
+It ingests live broker snapshots (Angel One SmartAPI or Zerodha Kite Connect), builds 1-minute candles on exchange time, runs every
 instrument through the state machine of the specification, and raises alerts with a full
 trade plan (entry, stop, targets, size) on a live dashboard and Telegram.
 
@@ -40,31 +40,70 @@ Open http://localhost:8000. Click any row for the chart, rule checklist, grade b
 event log; turn on sound in the header for the alert tones. In the demo the daily guardrails
 are relaxed so entries keep flowing (`--keep-guardrails` keeps them).
 
-## Going live with Zerodha Kite Connect
+## Going live
 
-1. Create a Kite Connect app and set its redirect URL to `http://<your-host>:8000/kite/callback`.
-2. `cp .env.example .env` and fill in `KITE_API_KEY`, `KITE_API_SECRET` (and Telegram, below).
-3. Start the screener (it waits for the 08:30 IST start-up routine, then runs each trading day):
+The screener supports two brokers' market data: **Angel One SmartAPI** and **Zerodha Kite
+Connect**. Pick one with `broker.adapter` in the config or `--broker angel|kite` on the
+command line. Credentials go in a `.env` file in the folder you run `imbalance` from
+(copy `.env.example`); it is read automatically and never committed.
+
+### Angel One (SmartAPI)
+
+1. On Angel One's SmartAPI portal, create an app (it gives you the **API key**) and enable
+   **TOTP** for your account (you'll see a QR code and a secret key; add it to an
+   authenticator app).
+2. Fill in `.env`: `ANGEL_API_KEY`, `ANGEL_CLIENT_CODE` (your Angel One client ID) and
+   `ANGEL_PIN`. Optionally add `ANGEL_TOTP_SECRET` (the secret key shown when you enabled
+   TOTP): with it the screener logs in by itself every morning; without it you type the
+   6-digit code each day. Anyone holding these values can log in to your account, so keep
+   `.env` private.
+3. Start the screener (it waits for the 08:30 IST start-up routine; `--now` starts it right away):
 
    ```bash
-   imbalance live --daemon
+   imbalance live --broker angel
    ```
 
-4. Each morning, log in at `http://<your-host>:8000/kite/login` (Kite access tokens expire
-   daily; the screener shows a banner and sends a Telegram reminder). From a terminal,
+4. Without a stored TOTP secret, open http://localhost:8000/angel/login when asked and enter
+   the 6-digit code (or run `imbalance login --broker angel --totp 123456`).
+
+Things to confirm on the first live day: the instrument master downloads and the universe
+size looks right (≈200 F&O stocks), ticks arrive, and futures volume units
+(`broker.angel.futures_volume_unit`). If the login is refused because of the IP headers, set
+`broker.angel.public_ip` to your public IP; if the websocket refuses the token, set
+`broker.angel.ws_auth_bearer: false`.
+
+### Zerodha Kite Connect
+
+1. Create a Kite Connect app on a plan with live market data and historical data, and set its
+   redirect URL to `http://127.0.0.1:8000/kite/callback`.
+2. Fill in `.env`: `KITE_API_KEY`, `KITE_API_SECRET`.
+3. Start the screener:
+
+   ```bash
+   imbalance live --broker kite
+   ```
+
+4. Each morning, log in at http://localhost:8000/kite/login (Kite access tokens expire daily;
+   the screener shows a banner and sends a Telegram reminder). From a terminal,
    `imbalance login` prints the login URL and `imbalance login --request-token <url>` saves
    the session.
 
-The start-up routine downloads the instrument master, builds the day's universe (cash share
-and current-month future of every F&O stock, next-month future in rollover week, NIFTY and
-BANKNIFTY futures for the market regime), fetches the F&O ban list, builds 20-session
-same-minute baselines (from recorded candles when available, else Kite's historical API),
-loads price bands from the quote API and applies the ₹25 cr liquidity floor. It then
-subscribes in full mode and records every snapshot.
+### What happens each morning
 
-**Telegram:** create a bot with @BotFather, put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
-in `.env`, and set `alerts.telegram.enabled: true`. Which alert types are sent and the
-minimum grade are configurable.
+The start-up routine downloads the broker's instrument master, builds the day's universe
+(cash share and current-month future of every F&O stock, next-month future in rollover week,
+NIFTY and BANKNIFTY futures for the market regime), fetches the F&O ban list, builds
+20-session same-minute baselines (from recorded candles when available, else the broker's
+historical API — the first run takes a few minutes), loads price bands from the quote API and
+applies the ₹25 cr liquidity floor. It then subscribes to live data (Kite full mode / Angel One
+snap quote) and records every snapshot. Add `--daemon` to keep it running across trading days.
+
+The dashboard listens on this machine only (`127.0.0.1`) by default; `--host 0.0.0.0` (or
+`api.host`) exposes it to your network, and then `IMBALANCE_API_TOKEN` should be set.
+
+**Telegram:** create a bot with Telegram's `@BotFather`, put `TELEGRAM_BOT_TOKEN` and
+`TELEGRAM_CHAT_ID` in `.env`, and set `alerts.telegram.enabled: true`. Which alert types are
+sent and the minimum grade are configurable.
 
 ### Docker Compose
 
@@ -103,6 +142,8 @@ imbalance universe --out universe.json
 ```bash
 imbalance history --universe universe.json --days 365
 ```
+
+Both use the broker from the config (or `--broker angel|kite`).
 
 ```bash
 imbalance backtest --history data/history --from 2025-11-01 --to 2026-10-31 --out reports/

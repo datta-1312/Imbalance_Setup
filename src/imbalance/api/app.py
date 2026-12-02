@@ -5,6 +5,7 @@ the built React dashboard."""
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -26,15 +27,33 @@ log = logging.getLogger(__name__)
 
 
 class AppState:
-    """Holds the runtime (None while the daily start-up routine is running)."""
+    """Holds the runtime (None while the daily start-up routine is running) and
+    the broker client used for the daily login."""
 
-    def __init__(self, cfgm: ConfigManager, runtime=None, kite_rest=None):
+    def __init__(self, cfgm: ConfigManager, runtime=None, broker=None, kite_rest=None):
         self.cfgm = cfgm
         self.runtime = runtime
-        self.kite_rest = kite_rest
+        self.broker = broker if broker is not None else kite_rest
         self.status = "starting" if runtime is None else "running"
         self.message: str | None = None
         self.login_event = asyncio.Event()
+
+    @property
+    def kite_rest(self):
+        return self.broker if getattr(self.broker, "name", None) == "kite" else None
+
+    @property
+    def angel_rest(self):
+        return self.broker if getattr(self.broker, "name", None) == "angel" else None
+
+    @property
+    def login_path(self) -> str | None:
+        return getattr(self.broker, "login_path", None)
+
+    def status_payload(self) -> dict:
+        return {"status": self.status, "message": self.message,
+                "broker": getattr(self.broker, "label", None),
+                "login_path": self.login_path if self.status == "login_required" else None}
 
 
 class Toggle(BaseModel):
@@ -43,6 +62,20 @@ class Toggle(BaseModel):
 
 def jsonable(obj: Any) -> Any:
     return _clean(obj)
+
+
+def _mask(code: str | None) -> str:
+    code = code or ""
+    return html.escape(code[:2] + "*" * max(0, len(code) - 4) + code[-2:] if len(code) > 4 else code)
+
+
+_ANGEL_FORM = """<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width">
+<title>Angel One login</title><style>body{{font:15px system-ui;max-width:420px;margin:12vh auto;padding:0 16px}}
+input{{font:22px monospace;letter-spacing:6px;width:9ch;padding:6px}}button{{font:15px system-ui;padding:8px 14px}}
+.err{{color:#c0392b}}</style></head><body><h2>Angel One login</h2>
+<p>Account {client}. Enter the 6-digit code from your authenticator app; the PIN comes from your .env.</p>
+{note}<form method=post><input name=totp inputmode=numeric autocomplete=one-time-code maxlength=6 autofocus>
+<button type=submit>Log in</button></form></body></html>"""
 
 
 def create_app(state: AppState) -> FastAPI:
@@ -67,9 +100,7 @@ def create_app(state: AppState) -> FastAPI:
     # ------------------------------------------------------------------ read
     @app.get("/api/status")
     def status() -> dict:
-        return {"status": state.status, "message": state.message, "version": __version__,
-                "login_url": state.kite_rest.login_url() if state.kite_rest and state.status == "login_required"
-                else None}
+        return {**state.status_payload(), "version": __version__}
 
     @app.get("/api/health")
     def health(rt=Depends(runtime)) -> JSONResponse:
@@ -172,8 +203,7 @@ def create_app(state: AppState) -> FastAPI:
         await websocket.accept()
         try:
             while state.runtime is None:
-                await websocket.send_text(json.dumps({"topic": "status",
-                                                      "data": {"status": state.status, "message": state.message}}))
+                await websocket.send_text(json.dumps({"topic": "status", "data": state.status_payload()}))
                 await asyncio.sleep(2.0)
             rt = state.runtime
             q = rt.bus.subscribe()
@@ -209,6 +239,37 @@ def create_app(state: AppState) -> FastAPI:
                                 status_code=502)
         state.login_event.set()
         return HTMLResponse("<p>Logged in to Kite. The screener is starting; you can close this tab.</p>")
+
+    # ------------------------------------------------------------------ Angel One login (daily)
+    @app.get("/angel/login", include_in_schema=False)
+    def angel_login_form():
+        if state.angel_rest is None:
+            raise HTTPException(404, "angel one adapter not configured")
+        return HTMLResponse(_ANGEL_FORM.format(client=_mask(state.angel_rest.client_code), note=""))
+
+    @app.post("/angel/login", include_in_schema=False)
+    async def angel_login(request: Request):
+        rest = state.angel_rest
+        if rest is None:
+            raise HTTPException(404, "angel one adapter not configured")
+        form = (await request.body()).decode("utf-8", "ignore")
+        from urllib.parse import parse_qs
+
+        totp = (parse_qs(form).get("totp") or [""])[0].strip()
+        if not (totp.isdigit() and len(totp) == 6):
+            return HTMLResponse(_ANGEL_FORM.format(client=_mask(rest.client_code),
+                                                   note="<p class=err>Enter the 6-digit code.</p>"), status_code=400)
+        try:
+            await rest.login(totp)
+            rest.save_session()
+        except Exception as exc:
+            log.error("angel one login failed: %s", exc)
+            return HTMLResponse(_ANGEL_FORM.format(client=_mask(rest.client_code),
+                                                   note=f"<p class=err>Login failed: {html.escape(str(exc))}</p>"),
+                                status_code=502)
+        state.login_event.set()
+        return HTMLResponse("<p>Logged in to Angel One. The screener is starting; "
+                            "<a href='/'>open the dashboard</a>.</p>")
 
     # ------------------------------------------------------------------ dashboard
     static = Path(cfg.api.static_dir)

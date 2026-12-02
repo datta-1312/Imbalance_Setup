@@ -94,7 +94,7 @@ export default function App() {
         onHealth={() => setModal("health")} theme={theme} onTheme={() => setTheme(theme === "light" ? "dark" : "light")} />
       {status && status.status !== "running" && (
         <div className="banner info">
-          {status.status === "login_required" ? <>Kite login required — <a href="/kite/login">log in</a> to start today's session.</> :
+          {status.status === "login_required" ? <>{status.broker ?? "Broker"} login required — <a href={status.login_path ?? "/kite/login"}>log in</a> to start today's session.</> :
             `Screener ${status.status}${status.message ? `: ${status.message}` : ""}`}
         </div>
       )}

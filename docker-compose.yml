@@ -1,7 +1,8 @@
 # Production-style deployment on a small VM (Mumbai region recommended).
 #   cp .env.example .env   # fill in Kite and Telegram credentials
 #   docker compose up -d --build
-# Each morning log in at http://<host>:8000/kite/login (Kite access tokens expire daily).
+# Broker: broker.adapter in config/compose.yaml (kite | angel). Each morning log in at
+# http://<host>:8000/kite/login (Kite) or /angel/login (Angel One, unless ANGEL_TOTP_SECRET is set).
 services:
   screener:
     build: .

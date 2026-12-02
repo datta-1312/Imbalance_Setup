@@ -121,6 +121,11 @@ low, so every rule above reads correctly for shorts without a second code path.
 | 38 | §8 | Daily Kite login | Kite requires an interactive login. The 08:30 routine waits for today's token (dashboard `/kite/login` or `imbalance login`) and sends a Telegram reminder; credentials and TOTP are never automated. |
 | 39 | §6 | Basis | Futures premium over cash at S1 open/close and its change are recorded with the S1 event, not used in rules. |
 | 40 | §11 | Replays equal to live | The live clock's advances are recorded with the raw snapshots, and replays advance the clock exactly there, so a replay reproduces the live event log (not just itself). |
+| 41 | §8.1 | Angel One tokens are unique only within an exchange segment | Internal token = exchange type × 10¹² + Angel token (NSE cash = 1, NFO = 2). |
+| 42 | §8.1 | Angel One websocket `Authorization` header | `Bearer <jwt>`, as the official client's login flow produces; `broker.angel.ws_auth_bearer: false` sends the raw token. |
+| 43 | §8 | Angel One daily login | PIN from the environment; the TOTP is typed at `/angel/login` each morning, or generated from `ANGEL_TOTP_SECRET` if the user stores it (SmartAPI's login API takes a TOTP by design). |
+| 44 | §8.1 | Angel One heartbeat | Text `ping` every 10 s; 30 s without any message → reconnect; after three failed reconnects, log in again when a TOTP secret is stored. |
+| 45 | §4 | Angel One instrument master | `OpenAPIScripMaster.json`: NSE `-EQ` shares and NFO `FUTSTK`/`FUTIDX` rows; tick size is given in paise. Not checked against the live file (the host was unreachable from the build environment). |
 
 ### Questions worth confirming
 
@@ -145,7 +150,8 @@ src/imbalance/
   baseline.py indicators.py  same-minute median profile, ADTV, ATR seeds; Wilder ATR
   engine/                    rules, tracker (state machine), scorer, risk plan, trade manager, engine
   pipeline.py                Processor shared by live, replay and backtests; replay()
-  adapters/                  base interface, Kite Connect (ws + REST), synthetic market, simulated feed
+  adapters/                  base interface, Kite Connect and Angel One SmartAPI (ws + REST), synthetic market, simulated feed
+  brokers.py                 broker selection (kite | angel) for live, login, universe and history
   storage/                   Parquet raw snapshots, JSONL event log, SQLite/PostgreSQL candles
   alerts/                    formatting, dispatcher (dedupe/mute/grade), Telegram
   runtime.py daily.py        live wiring and wall-clock timer; 08:30 start-up routine

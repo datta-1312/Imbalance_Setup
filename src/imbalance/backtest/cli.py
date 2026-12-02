@@ -52,7 +52,7 @@ def run_backtest_cli(args) -> int:
             history = synthetic_history(days=args.synthetic_days)
             print("NOTE: synthetic history — this checks the pipeline, not the trading idea.")
         elif args.history:
-            history = load_history(args.history, cfg.broker.kite.futures_volume_unit == "lots")
+            history = load_history(args.history, cfg.broker.futures_volume_in_lots)
         else:
             print("candle mode needs --history <dir> (see `imbalance history`) or --synthetic-days N")
             return 2

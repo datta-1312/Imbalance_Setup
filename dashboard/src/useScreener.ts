@@ -20,7 +20,7 @@ export function useScreener(soundOn: boolean) {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [conn, setConn] = useState<ConnState>("connecting");
-  const [status, setStatus] = useState<{ status: string; message: string | null } | null>(null);
+  const [status, setStatus] = useState<{ status: string; message: string | null; broker?: string | null; login_path?: string | null } | null>(null);
   const [eventTick, setEventTick] = useState(0);
   const seen = useRef(new Set<number>());
   const soundRef = useRef(soundOn);
@@ -78,7 +78,7 @@ export function useScreener(soundOn: boolean) {
         } else if (msg.topic === "events") {
           setEventTick((n) => n + 1);
         } else if (msg.topic === "status") {
-          setStatus(msg.data as { status: string; message: string | null });
+          setStatus(msg.data as { status: string; message: string | null; broker?: string | null; login_path?: string | null });
         }
       };
       ws.onclose = () => {

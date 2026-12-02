@@ -54,5 +54,5 @@ export const api = {
   putConfig: (patch: Record<string, unknown>) => send<ConfigPayload>("PUT", "/api/config", patch),
   mute: (token: number, value: boolean) => send<{ muted: boolean }>("POST", `/api/symbols/${token}/mute`, { value }),
   pause: (token: number, value: boolean) => send<{ paused: boolean }>("POST", `/api/symbols/${token}/pause`, { value }),
-  status: () => get<{ status: string; message: string | null; login_url: string | null }>("/api/status"),
+  status: () => get<{ status: string; message: string | null; broker: string | null; login_path: string | null }>("/api/status"),
 };

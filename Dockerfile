@@ -17,4 +17,4 @@ COPY config ./config
 COPY --from=web /web/dist ./dashboard/dist
 EXPOSE 8000
 VOLUME ["/app/data"]
-CMD ["imbalance", "live", "--daemon"]
+CMD ["imbalance", "live", "--daemon", "--host", "0.0.0.0"]
