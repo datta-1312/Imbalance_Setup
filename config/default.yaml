@@ -254,6 +254,15 @@ grading:
   buy_share_full: 0.85
   book_pressure_full: 2.0
 
+followup:
+  # Every screened setup (Surge 1 onwards) is followed over its signal day and the
+  # next `days` trading days, to measure how effective the screening is.
+  enabled: true
+  days: 5
+  db_path: data/followup.sqlite
+  fetch_missing: true      # fill days the screener did not record from the broker's history
+  import_days: 45          # event logs older than this are not picked up
+
 backtest:
   slippage_cash_pct: 0.05               # per side
   slippage_fut_ticks: 1

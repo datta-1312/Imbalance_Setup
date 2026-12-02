@@ -9,6 +9,8 @@ import html
 import json
 import logging
 import secrets
+import time
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,16 @@ class AppState:
         self.status = "starting" if runtime is None else "running"
         self.message: str | None = None
         self.login_event = asyncio.Event()
+        self._followup = None
+
+    def followup_store(self):
+        """The follow-up records (followup.db_path), opened on first use; None when disabled."""
+        cfg = self.cfgm.config.followup
+        if self._followup is None and cfg.enabled:
+            from ..followup import FollowupStore
+
+            self._followup = FollowupStore(cfg.db_path)
+        return self._followup
 
     @property
     def kite_rest(self):
@@ -98,6 +110,20 @@ def create_app(state: AppState) -> FastAPI:
             raise HTTPException(401, detail="missing or wrong bearer token")
 
     # ------------------------------------------------------------------ read
+    @app.get("/api/followup")
+    def followup(days: int = 60) -> JSONResponse:
+        """Screened setups of the last ``days`` days and how they did since."""
+        from ..followup import jsonable_record
+        from ..timeutil import ist_date
+
+        fs = state.followup_store()
+        fc = state.cfgm.config.followup
+        if fs is None:
+            return JSONResponse({"enabled": False, "horizon": fc.days, "records": []})
+        since = ist_date(time.time()) - timedelta(days=max(1, min(days, 3650)))
+        recs = [jsonable_record(r) for r in fs.records(since=since)]
+        return JSONResponse(jsonable({"enabled": True, "horizon": fc.days, "records": recs}))
+
     @app.get("/api/status")
     def status() -> dict:
         return {**state.status_payload(), "version": __version__}

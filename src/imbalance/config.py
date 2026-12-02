@@ -351,6 +351,16 @@ class BacktestConfig(_Strict):
     walk_forward: WalkForwardConfig = WalkForwardConfig()
 
 
+class FollowupConfig(_Strict):
+    """Following screened setups over the next trading days (see followup.py)."""
+
+    enabled: bool = True
+    days: int = Field(5, ge=1, le=20)       # trading days followed after the signal day
+    db_path: str = "data/followup.sqlite"
+    fetch_missing: bool = True              # fill days the screener did not record from the broker's history
+    import_days: int = Field(45, ge=1)      # how far back event logs are picked up
+
+
 class AppConfig(_Strict):
     params: Params = Params()
     presets: dict[str, dict[str, Any]] = {}
@@ -366,6 +376,7 @@ class AppConfig(_Strict):
     api: ApiConfig = ApiConfig()
     grading: GradingConfig = GradingConfig()
     backtest: BacktestConfig = BacktestConfig()
+    followup: FollowupConfig = FollowupConfig()
 
     _params_cache: dict[tuple[str, str], Params] = PrivateAttr(default_factory=dict)
     _base_params: Params | None = PrivateAttr(default=None)
