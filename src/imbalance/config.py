@@ -23,6 +23,12 @@ from .timeutil import parse_hhmm
 log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path("config/default.yaml")
+CAPS = ("LARGE", "MID", "SMALL")
+# small caps trade far less money per minute than F&O stocks, so their rupee floors are lower
+DEFAULT_CAP_OVERRIDES: dict[str, dict[str, Any]] = {
+    "SMALL": {"surge_turnover_floor_cr": 1.0, "s2_floor_cr": 0.75, "adtv_floor_cr": 10.0}}
+_NSE_INDEX = "https://nsearchives.nseindia.com/content/indices/{}.csv"
+_NIFTY_INDICES = "https://www.niftyindices.com/IndexConstituent/{}.csv"
 
 
 class _Strict(BaseModel):
@@ -204,6 +210,24 @@ class UniverseConfig(_Strict):
     ban_list_file: str | None = None
     include_next_month_in_rollover: bool = True
     symbols_allowlist: list[str] = []
+    # NSE index constituents that tag stocks as large (NIFTY 100), mid (Midcap 150) and small
+    # (Smallcap 250) caps; the first URL that works is used, the last good copy otherwise
+    cap_lists: dict[str, list[str]] = {
+        "LARGE": [_NSE_INDEX.format("ind_nifty100list"), _NIFTY_INDICES.format("ind_nifty100list")],
+        "MID": [_NSE_INDEX.format("ind_niftymidcap150list"), _NIFTY_INDICES.format("ind_niftymidcap150list")],
+        "SMALL": [_NSE_INDEX.format("ind_niftysmallcap250list"), _NIFTY_INDICES.format("ind_niftysmallcap250list")],
+    }
+    cap_lists_file: str | None = "data/reference/cap_lists.json"
+    # stocks of these sizes that are not in F&O are added as cash-only instruments
+    cash_caps: list[Literal["LARGE", "MID", "SMALL"]] = ["LARGE", "MID", "SMALL"]
+
+    @field_validator("cap_lists")
+    @classmethod
+    def _known_caps(cls, v: dict[str, list[str]]) -> dict[str, list[str]]:
+        unknown = set(v) - set(CAPS)
+        if unknown:
+            raise ValueError(f"cap_lists: unknown cap sizes {sorted(unknown)} (use {', '.join(CAPS)})")
+        return v
 
 
 class KiteConfig(_Strict):
@@ -366,6 +390,8 @@ class AppConfig(_Strict):
     presets: dict[str, dict[str, Any]] = {}
     active_preset: str | None = None
     symbol_overrides: dict[str, dict[str, Any]] = {}
+    # parameters for large / mid / small caps: defaults <- preset <- cap <- symbol overrides
+    cap_overrides: dict[str, dict[str, Any]] = copy.deepcopy(DEFAULT_CAP_OVERRIDES)
     session: SessionConfig = SessionConfig()
     calendar: CalendarConfig = CalendarConfig()
     universe: UniverseConfig = UniverseConfig()
@@ -378,15 +404,26 @@ class AppConfig(_Strict):
     backtest: BacktestConfig = BacktestConfig()
     followup: FollowupConfig = FollowupConfig()
 
-    _params_cache: dict[tuple[str, str], Params] = PrivateAttr(default_factory=dict)
+    _params_cache: dict[tuple[str, str, str | None], Params] = PrivateAttr(default_factory=dict)
     _base_params: Params | None = PrivateAttr(default=None)
+
+    @field_validator("cap_overrides", mode="before")
+    @classmethod
+    def _keep_default_cap_values(cls, v: Any) -> Any:
+        """Values given for a cap size add to (or change) the defaults instead of dropping them."""
+        if v is None:
+            return copy.deepcopy(DEFAULT_CAP_OVERRIDES)
+        return deep_merge(DEFAULT_CAP_OVERRIDES, v) if isinstance(v, dict) else v
 
     @model_validator(mode="after")
     def _validate_overrides(self) -> "AppConfig":
         if self.active_preset is not None and self.active_preset not in self.presets:
             raise ValueError(f"active_preset {self.active_preset!r} is not defined in presets")
         fields = set(Params.model_fields)
-        for name, patch in {**self.presets, **self.symbol_overrides}.items():
+        bad_caps = set(self.cap_overrides) - set(CAPS)
+        if bad_caps:
+            raise ValueError(f"cap_overrides: unknown cap sizes {sorted(bad_caps)} (use {', '.join(CAPS)})")
+        for name, patch in {**self.presets, **self.symbol_overrides, **self.cap_overrides}.items():
             unknown = set(patch) - fields
             if unknown:
                 raise ValueError(f"override {name!r} has unknown parameters: {sorted(unknown)}")
@@ -397,7 +434,7 @@ class AppConfig(_Strict):
             _merge_params(base, patch)
         if self.active_preset:
             base = _merge_params(base, self.presets[self.active_preset])
-        for patch in self.symbol_overrides.values():
+        for patch in [*self.symbol_overrides.values(), *self.cap_overrides.values()]:
             _merge_params(base, patch)
         return self
 
@@ -410,13 +447,15 @@ class AppConfig(_Strict):
             self._base_params = p
         return self._base_params
 
-    def params_for(self, symbol: str, kind: str) -> Params:
-        """Effective parameters: defaults <- preset <- SYMBOL <- SYMBOL:KIND."""
-        key = (symbol, kind)
+    def params_for(self, symbol: str, kind: str, cap: str | None = None) -> Params:
+        """Effective parameters: defaults <- preset <- CAP <- SYMBOL <- SYMBOL:KIND."""
+        key = (symbol, kind, cap)
         cached = self._params_cache.get(key)
         if cached is not None:
             return cached
         p = self.base_params()
+        if cap and self.cap_overrides.get(cap):
+            p = _merge_params(p, self.cap_overrides[cap])
         for k in (symbol, f"{symbol}:{kind}"):
             patch = self.symbol_overrides.get(k)
             if patch:
@@ -524,8 +563,8 @@ class ConfigManager:
     def version(self) -> str:
         return self._version
 
-    def params_for(self, symbol: str, kind: str) -> Params:
-        return self._config.params_for(symbol, kind)
+    def params_for(self, symbol: str, kind: str, cap: str | None = None) -> Params:
+        return self._config.params_for(symbol, kind, cap)
 
     def on_change(self, cb: Callable[[AppConfig], None]) -> None:
         self._listeners.append(cb)

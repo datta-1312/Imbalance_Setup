@@ -111,13 +111,38 @@ store, so there they stay in `.env`.
 
 ### What happens each morning
 
-The start-up routine downloads the broker's instrument master, builds the day's universe
-(cash share and current-month future of every F&O stock, next-month future in rollover week,
-NIFTY and BANKNIFTY futures for the market regime), fetches the F&O ban list, builds
-20-session same-minute baselines (from recorded candles when available, else the broker's
-historical API — the first run takes a few minutes), loads price bands from the quote API and
-applies the ₹25 cr liquidity floor. It then subscribes to live data (Kite full mode / Angel One
-snap quote) and records every snapshot. Add `--daemon` to keep it running across trading days.
+The start-up routine downloads the broker's instrument master and builds the day's universe:
+
+- the cash share and current-month future of every F&O stock (next month's too in rollover week);
+- the NIFTY 500 stocks that are not in F&O, as cash shares only (see below);
+- NIFTY and BANKNIFTY futures for the market regime.
+
+It then fetches the F&O ban list and NSE's large/mid/small cap lists, and builds 20-session
+same-minute baselines. Baselines come from recorded candles when available, else from the
+broker's historical API, so the first run takes a few minutes. Finally it loads price bands
+from the quote API and applies the liquidity floor (₹25 cr a day; ₹10 cr for small caps). It
+then subscribes to live data (Kite full mode / Angel One snap quote) and records every
+snapshot. Add `--daemon` to keep it running across trading days.
+
+### Large, mid and small caps
+
+Every stock is tagged by its NSE index membership: **large cap** (NIFTY 100), **mid cap**
+(NIFTY Midcap 150) or **small cap** (NIFTY Smallcap 250). The lists are downloaded from NSE
+each morning, and the last good copy in `data/reference/cap_lists.json` is used when NSE
+can't be reached.
+
+- **Which stocks:** NIFTY 500 stocks outside F&O are watched as cash shares only, so they have
+  no OI reading or cash–futures confirmation, and grading leaves those components out.
+  `universe.cash_caps` picks which sizes are added; `[]` means F&O stocks only.
+- **Thresholds:** small caps trade far less money per minute, so they get their own rupee
+  floors in `cap_overrides`: Surge 1 ₹1 cr (₹4 cr for others), Surge 2 ₹0.75 cr (₹3 cr) and a
+  ₹10 cr daily-turnover floor (₹25 cr). These are starting values to tune: in the dashboard,
+  open **Parameters** and set **Apply to** to a cap size.
+- **Where it shows:** a tag next to each symbol (L / M / S), an **All caps · Large · Mid ·
+  Small** filter in the toolbar, the cap size in alerts and Telegram messages, and a **Cap
+  size** grouping in the Follow-up view.
+
+`imbalance universe --broker angel` prints how many stocks of each size were found.
 
 The dashboard listens on this machine only (`127.0.0.1`) by default; `--host 0.0.0.0` (or
 `api.host`) exposes it to your network, and then `IMBALANCE_API_TOKEN` should be set.
@@ -163,7 +188,7 @@ is followed on its signal day (D0) and the next 5 trading days (`followup.days`)
   first. For setups without an entry, the stop is the far end of the Surge 1 candle and the
   targets use the same R multiples as the trade plan.
 - **Where to see it:** open **Follow-up** in the dashboard. It shows a summary grouped by
-  stage, grade, direction, EQ/FUT, OI reading or time of day, and every setup day by day.
+  stage, grade, direction, EQ/FUT, cap size, OI reading or time of day, and every setup day by day.
   **Download CSV** saves the setups with the values they were screened on, for a spreadsheet.
 - **When it updates:** `imbalance live` updates it after start-up (for earlier days) and
   after the session (for the day's setups). It uses the candles the screener recorded, and
@@ -185,7 +210,7 @@ imbalance followup export --out followup.csv
 ```
 
 `update` fetches missing days only when today's broker login exists; `report` groups by
-`stage`, `grade`, `direction`, `kind`, `oi` or `time`.
+`stage`, `grade`, `direction`, `kind`, `cap`, `oi` or `time`.
 
 ## Backtesting, replay and the paper-trading gate
 

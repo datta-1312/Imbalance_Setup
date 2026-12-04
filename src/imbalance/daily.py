@@ -14,7 +14,7 @@ from pathlib import Path
 from .baseline import Baseline, BaselineStore, MinuteBar, build_baseline, typical_turnover_cr
 from .calendar import EventCalendar, SessionRules, TradingCalendar
 from .config import AppConfig, Params
-from .instruments import Universe, build_universe, load_ban_list
+from .instruments import Universe, build_universe, cap_counts, load_ban_list, load_cap_lists
 from .models import Instrument, Kind
 from .storage.candles import CandleStore, sessions_from_store
 from .timeutil import IST, ist_date, minute_of_day
@@ -70,18 +70,22 @@ async def prepare_live_day(cfg: AppConfig, today: date, rest, store: CandleStore
     ref.mkdir(parents=True, exist_ok=True)
     rows = await rest.instrument_rows(ref, today)          # broker's instrument master, cached per day
     ban, src = await asyncio.to_thread(load_ban_list, cfg.universe)
-    prelim = build_universe(rows, today, calendar, ban, params, cfg.universe)
+    caps, cap_src = await asyncio.to_thread(load_cap_lists, cfg.universe)
+    prelim = build_universe(rows, today, calendar, ban, params, cfg.universe, caps=caps)
     session = SessionRules(cfg.session, calendar.special_session(today))
     bstore = BaselineStore(cfg.storage.baseline_dir)
-    baselines = bstore.load(today)
-    if baselines is None:
-        baselines = await build_baselines(prelim, today, calendar, params, session, rest, store,
-                                          cfg.broker.futures_volume_in_lots)
+    baselines = bstore.load(today) or {}
+    missing = {t: i for t, i in prelim.instruments.items() if t not in baselines}
+    if missing:          # all of them on the first start of the day; new instruments on a restart
+        baselines.update(await build_baselines(Universe(date=today, instruments=missing), today, calendar, params,
+                                               session, rest, store, cfg.broker.futures_volume_in_lots))
         bstore.save(today, baselines)
     bands = await rest.price_bands([i for i in prelim.instruments.values() if i.kind != Kind.IDX])
     universe = build_universe(rows, today, calendar, ban, params, cfg.universe,
-                              adtv_cr={t: b.adtv_cr for t, b in baselines.items() if b.sessions > 0}, bands=bands)
+                              adtv_cr={t: b.adtv_cr for t, b in baselines.items() if b.sessions > 0}, bands=bands,
+                              caps=caps, params_of=lambda i: cfg.params_for(i.underlying, i.kind.value, i.cap))
     universe.notes.append(f"ban list source: {src}; {len(ban)} stocks in ban")
+    universe.notes.append(f"cap lists source: {cap_src}; {cap_counts(universe)}")
     return universe, baselines, events, calendar
 
 

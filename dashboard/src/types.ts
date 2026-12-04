@@ -40,6 +40,8 @@ export interface SetupRow {
   symbol: string;
   display: string;
   kind: string;
+  cap?: Cap | null;
+  paired?: boolean;
   direction: number;
   state: string;
   s1_start: number;
@@ -92,6 +94,7 @@ export interface TradeExit {
 }
 
 export interface TradeRow {
+  cap?: Cap | null;
   id: string;
   setup_id: string;
   token: number;
@@ -143,6 +146,7 @@ export interface Alert {
   seq: number;
   type: string;
   kind: string;
+  cap?: Cap | null;
   reason: string | null;
   ts: number;
   time: string;
@@ -284,9 +288,13 @@ export interface ParamMeta {
   section?: string;
 }
 
+export type Cap = "LARGE" | "MID" | "SMALL";
+
 export interface ConfigPayload {
   version: string;
   params: Record<string, number | string | boolean>;
+  cap_overrides: Partial<Record<Cap, Record<string, number | string | boolean>>>;
+  cap_params: Record<Cap, Record<string, number | string | boolean>>;
   defaults: Record<string, number | string | boolean>;
   presets: Record<string, Record<string, unknown>>;
   active_preset: string | null;
@@ -314,6 +322,7 @@ export interface FollowupRecord {
   token: number;
   display: string;
   kind: string;
+  cap?: Cap | null;
   direction: number;
   stage: "S1" | "PULLBACK" | "ARMED" | "ENTRY";
   grade: string | null;

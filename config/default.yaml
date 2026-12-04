@@ -114,8 +114,17 @@ presets:
     s2_floor_cr: 2.0
 active_preset: null
 
+# Parameters by cap size (LARGE / MID / SMALL), applied after the active preset and
+# before symbol overrides. Small caps trade far less money per minute than F&O stocks,
+# so their rupee floors are lower. Starting values to tune, not proven settings.
+cap_overrides:
+  SMALL:
+    surge_turnover_floor_cr: 1.0        # a Surge 1 candle trades at least ₹1 cr (₹4 cr for others)
+    s2_floor_cr: 0.75                   # a Surge 2 candle trades at least ₹0.75 cr (₹3 cr for others)
+    adtv_floor_cr: 10.0                 # scanned with ≥ ₹10 cr average daily turnover (₹25 cr for others)
+
 # Per-symbol overrides: "SYMBOL" applies to cash and futures, "SYMBOL:EQ" or
-# "SYMBOL:FUT" to one instrument. Applied after the active preset.
+# "SYMBOL:FUT" to one instrument. Applied after the active preset and cap overrides.
 symbol_overrides: {}
 #  RELIANCE:
 #    surge_turnover_floor_cr: 8.0
@@ -152,7 +161,21 @@ universe:
   ban_list_url: https://nsearchives.nseindia.com/content/fo/fo_secban.csv
   ban_list_file: data/reference/fo_secban.csv
   include_next_month_in_rollover: true
-  symbols_allowlist: []                 # empty = whole F&O universe
+  symbols_allowlist: []                 # empty = whole universe
+  # Large / mid / small cap tags from NSE's index constituents: NIFTY 100, Midcap 150 and
+  # Smallcap 250 (together the NIFTY 500). The first URL that works is used; the last good
+  # copy is kept in cap_lists_file for days NSE cannot be reached.
+  cap_lists:
+    LARGE: [https://nsearchives.nseindia.com/content/indices/ind_nifty100list.csv,
+            https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv]
+    MID: [https://nsearchives.nseindia.com/content/indices/ind_niftymidcap150list.csv,
+          https://www.niftyindices.com/IndexConstituent/ind_niftymidcap150list.csv]
+    SMALL: [https://nsearchives.nseindia.com/content/indices/ind_niftysmallcap250list.csv,
+            https://www.niftyindices.com/IndexConstituent/ind_niftysmallcap250list.csv]
+  cap_lists_file: data/reference/cap_lists.json
+  # NIFTY 500 stocks of these sizes that are not in F&O are added as cash-only stocks
+  # (no future, so no OI reading or cash-futures confirmation). [] = F&O stocks only.
+  cash_caps: [LARGE, MID, SMALL]
 
 broker:
   adapter: kite                         # kite (Zerodha) | angel (Angel One SmartAPI)

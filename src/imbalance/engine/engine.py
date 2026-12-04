@@ -41,8 +41,8 @@ class _StaticConfig:
         self.config = cfg
         self.version = cfg.version()
 
-    def params_for(self, symbol: str, kind: str) -> Params:
-        return self.config.params_for(symbol, kind)
+    def params_for(self, symbol: str, kind: str, cap: str | None = None) -> Params:
+        return self.config.params_for(symbol, kind, cap)
 
 
 class ScreenerEngine:
@@ -73,7 +73,7 @@ class ScreenerEngine:
         return self._cfg.version
 
     def params_for(self, inst: Instrument) -> Params:
-        return self._cfg.params_for(inst.underlying, inst.kind.value)
+        return self._cfg.params_for(inst.underlying, inst.kind.value, inst.cap)
 
     def ctx(self, now: float, close_ts: float | None = None) -> Ctx:
         return Ctx(now=now, close_ts=now if close_ts is None else close_ts, session=self.day.session,
@@ -139,11 +139,11 @@ class ScreenerEngine:
         if status == "stale":
             ev = tr.on_stale(ts)
             ev.append(Event(kind="status", ts=ts, token=token, symbol=tr.inst.symbol, display=tr.inst.display,
-                            reason="stale", values={}))
+                            cap=tr.inst.cap, reason="stale", values={}))
         else:
             tr.stale = False
             ev = [Event(kind="status", ts=ts, token=token, symbol=tr.inst.symbol, display=tr.inst.display,
-                        reason="fresh", values={})]
+                        cap=tr.inst.cap, reason="fresh", values={})]
         return self._number(ev)
 
     def system_event(self, ts: float, reason: str, values: dict[str, Any] | None = None,

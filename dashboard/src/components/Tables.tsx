@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { SetupRow, TradeRow } from "../types";
-import { EXIT_LABELS, STATUS_LABELS, arrow, crShort, hm, num, pct, px, qty, reasonLabel, rmult, times } from "../format";
+import { CAP_LABEL, CAP_SHORT, EXIT_LABELS, STATUS_LABELS, arrow, crShort, hm, num, pct, px, qty, reasonLabel, rmult, times } from "../format";
 
 export function Panel({ title, tag, count, children }: { title: string; tag: string; count?: number; children: ReactNode }) {
   return (
@@ -18,10 +18,13 @@ export function Panel({ title, tag, count, children }: { title: string; tag: str
 export const Grade = ({ g, s }: { g: string | null; s?: number | null }) =>
   g ? <span className={`grade ${g}`} title={s != null ? `score ${s}` : undefined}>{g}{s != null ? ` ${Math.round(s)}` : ""}</span> : <span className="faint">–</span>;
 
-const Sym = ({ display, direction, kind }: { display: string; direction: number; kind: string }) => (
+export const CapTag = ({ cap }: { cap?: string | null }) =>
+  cap ? <span className={`cap ${cap}`} title={CAP_LABEL[cap]}>{CAP_SHORT[cap]}</span> : null;
+
+const Sym = ({ display, direction, kind, cap }: { display: string; direction: number; kind: string; cap?: string | null }) => (
   <span className="sym">
     <span className={`arr ${direction > 0 ? "up" : "down"}`}>{arrow(direction)}</span>
-    {display.replace(/ FUT(-NEXT)?$/, "")} <span className="kind">{kind === "EQ" ? "EQ" : "FUT"}</span>
+    {display.replace(/ FUT(-NEXT)?$/, "")} <span className="kind">{kind === "EQ" ? "EQ" : "FUT"}</span><CapTag cap={cap} />
   </span>
 );
 
@@ -51,7 +54,7 @@ export function Surge1Table({ rows, onOpen, muted }: RowProps<SetupRow>) {
         <tbody>
           {rows.map((r) => (
             <tr key={r.id} onClick={() => onOpen(r)} className={muted.has(r.token) || r.grade === "C" ? "muted" : ""}>
-              <td><Sym display={r.display} direction={r.direction} kind={r.kind} /><Tags tags={r.tags.filter((t) => t !== "rollover")} /></td>
+              <td><Sym display={r.display} direction={r.direction} kind={r.kind} cap={r.cap} /><Tags tags={r.tags.filter((t) => t !== "rollover")} /></td>
               <td>{r.s1_time}</td>
               <td>{crShort(r.s1_turnover)}</td>
               <td>{times(r.s1_rvol)}</td>
@@ -79,7 +82,7 @@ export function PullbackTable({ rows, onOpen, muted }: RowProps<SetupRow>) {
         <tbody>
           {rows.map((r) => (
             <tr key={r.id} onClick={() => onOpen(r)} className={muted.has(r.token) || r.grade === "C" ? "muted" : ""}>
-              <td><Sym display={r.display} direction={r.direction} kind={r.kind} /></td>
+              <td><Sym display={r.display} direction={r.direction} kind={r.kind} cap={r.cap} /></td>
               <td><span className={`state ${r.state}`}>{r.state}</span></td>
               <td title="(H − pullback low) / (H − leg start)">
                 <span className="bar"><i style={{ width: `${Math.min(100, (r.retracement / 0.618) * 100)}%` }} /></span> {pct(r.retracement)}
@@ -119,7 +122,7 @@ export function EntryTable({ rows, onOpen, muted }: RowProps<TradeRow>) {
             const result = t.status === "closed" ? t.net_r : t.open_r;
             return (
               <tr key={t.id} onClick={() => onOpen(t)} className={muted.has(t.token) || t.grade === "C" ? "muted" : ""}>
-                <td><Sym display={t.display} direction={t.direction} kind={t.kind} /></td>
+                <td><Sym display={t.display} direction={t.direction} kind={t.kind} cap={t.cap} /></td>
                 <td>{hm(t.entry_ts)}</td>
                 <td>{px(t.entry)}</td>
                 <td className="down" title={t.stop !== t.initial_stop ? `current stop ${px(t.stop)}` : undefined}>{px(t.initial_stop)}</td>
@@ -157,7 +160,7 @@ export function ArchiveTable({ rows, onOpen }: { rows: (SetupRow | TradeRow)[]; 
           {[...rows].reverse().map((r) =>
             isTrade(r) ? (
               <tr key={r.id} onClick={() => onOpen(r)} className="muted">
-                <td><Sym display={r.display} direction={r.direction} kind={r.kind} /></td>
+                <td><Sym display={r.display} direction={r.direction} kind={r.kind} cap={r.cap} /></td>
                 <td>{r.setup?.s1_time ?? "–"}</td>
                 <td>{hm(r.entry_ts)}</td>
                 <td className="l"><span className="state closed">entry suppressed</span></td>
@@ -166,7 +169,7 @@ export function ArchiveTable({ rows, onOpen }: { rows: (SetupRow | TradeRow)[]; 
               </tr>
             ) : (
               <tr key={r.id} onClick={() => onOpen(r)}>
-                <td><Sym display={r.display} direction={r.direction} kind={r.kind} /></td>
+                <td><Sym display={r.display} direction={r.direction} kind={r.kind} cap={r.cap} /></td>
                 <td>{r.s1_time}</td>
                 <td>{hm(r.end_ts)}</td>
                 <td className="l"><span className={`state ${r.state}`}>{r.state}</span></td>

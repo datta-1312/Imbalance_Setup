@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
 
 from .. import __version__
-from ..config import ConfigManager, Params
+from ..config import CAPS, ConfigManager, Params
 from ..credentials import get_credential
 from ..engine.types import _clean
 from .params_meta import PARAM_META
@@ -185,6 +185,8 @@ def create_app(state: AppState) -> FastAPI:
             "presets": c.presets,
             "active_preset": c.active_preset,
             "symbol_overrides": c.symbol_overrides,
+            "cap_overrides": c.cap_overrides,
+            "cap_params": {cap: c.params_for("", "", cap).model_dump() for cap in CAPS},
             "meta": PARAM_META,
             "telegram_enabled": c.alerts.telegram.enabled,
         }))
@@ -193,7 +195,7 @@ def create_app(state: AppState) -> FastAPI:
     @app.put("/api/config", dependencies=[Depends(require_auth)])
     async def put_config(request: Request) -> JSONResponse:
         body = await request.json()
-        allowed = {"params", "active_preset", "symbol_overrides", "presets"}
+        allowed = {"params", "active_preset", "symbol_overrides", "presets", "cap_overrides"}
         bad = set(body) - allowed
         if bad:
             raise HTTPException(400, f"cannot edit {sorted(bad)} from the dashboard")
@@ -202,6 +204,12 @@ def create_app(state: AppState) -> FastAPI:
             unknown = set(patch["params"]) - set(Params.model_fields)
             if unknown:
                 raise HTTPException(400, f"unknown parameters: {sorted(unknown)}")
+        for cap, values in (patch.get("cap_overrides") or {}).items():
+            if cap not in CAPS:
+                raise HTTPException(400, f"unknown cap size {cap!r} (use {', '.join(CAPS)})")
+            unknown = set(values or {}) - set(Params.model_fields)
+            if unknown:
+                raise HTTPException(400, f"unknown parameters for {cap}: {sorted(unknown)}")
         try:
             state.cfgm.write_overlay(patch)
         except ValidationError as exc:

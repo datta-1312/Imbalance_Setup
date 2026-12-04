@@ -36,6 +36,9 @@ def display_time(e: Event) -> str:
     return fmt_hms(e.ts)
 
 
+CAP_LABEL = {"LARGE": "large cap", "MID": "mid cap", "SMALL": "small cap"}
+
+
 def _grade(e: Event) -> str:
     return f" | Grade {e.grade} ({e.score:.0f})" if e.grade and e.score is not None else ""
 
@@ -50,7 +53,7 @@ def format_alert(e: Event) -> str:
     v = e.values
     a = e.alert
     arrow = ARROW.get(e.direction, "")
-    head = f"{e.display} {display_time(e)}"
+    head = f"{e.display}{f' ({CAP_LABEL[e.cap]})' if e.cap in CAP_LABEL else ''} {display_time(e)}"
     if a == "ENTRY":
         s2 = v.get("s2") or {}
         plan = v.get("plan") or {}

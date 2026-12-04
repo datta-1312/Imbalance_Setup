@@ -76,6 +76,7 @@ class Trade:
     cash_fut: bool = False
     tags: list[str] = field(default_factory=list)
     warned_minute: float | None = None
+    cap: str | None = None
 
     def real(self, x: float | None) -> float | None:
         return None if x is None else round(self.direction * x, 6)
@@ -87,7 +88,8 @@ class Trade:
     def row(self) -> dict:
         return {
             "id": self.id, "setup_id": self.setup_id, "token": self.token, "symbol": self.symbol,
-            "display": self.display, "kind": self.kind, "direction": self.direction, "status": self.status,
+            "display": self.display, "kind": self.kind, "cap": self.cap, "direction": self.direction,
+            "status": self.status,
             "entry_ts": self.entry_ts, "entry": self.real(self.entry), "stop": self.real(self.stop),
             "initial_stop": self.real(self.initial_stop), "t1": self.real(self.t1), "t2": self.real(self.t2),
             "qty": self.qty, "R": round(self.R, 6), "fraction_open": round(self.fraction_open, 4),
@@ -116,7 +118,7 @@ class TradeManager:
         return sum(1 for t in self.active.values() if not t.shadow)
 
     def _event(self, tr: Trade, ts: float, reason: str, alert: str | None, values: dict) -> Event:
-        return Event(kind="trade", ts=ts, token=tr.token, symbol=tr.symbol, display=tr.display,
+        return Event(kind="trade", ts=ts, token=tr.token, symbol=tr.symbol, display=tr.display, cap=tr.cap,
                      setup_id=tr.setup_id, reason=reason, alert=None if tr.shadow else alert,
                      grade=tr.grade, score=tr.score, direction=tr.direction,
                      values={"trade_id": tr.id, "shadow": tr.shadow, **values})
@@ -128,6 +130,7 @@ class TradeManager:
         budget = params.capital * params.risk_per_trade_pct / 100.0
         tr = Trade(
             id=f"{setup_id}-T", setup_id=setup_id, token=inst.token, symbol=inst.symbol, display=inst.display,
+            cap=inst.cap,
             kind=inst.kind.value, is_future=inst.is_future, direction=plan.direction, tick=inst.tick_size or 0.05,
             lot_size=inst.lot_size, entry_ts=ts, entry=plan.entry, stop=plan.stop, initial_stop=plan.stop,
             R=plan.R, qty=plan.qty, t1=plan.t1, t2=plan.t2, s2_high=s2_high_view, s1_turnover=s1_turnover,

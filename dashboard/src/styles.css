@@ -136,6 +136,10 @@ tbody tr.flash { animation: flash 1.6s ease-out; }
 .faint { color: var(--faint); }
 .kind { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: var(--surface-2);
         color: var(--muted); border: 1px solid var(--border); letter-spacing: 0.4px; }
+.cap { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; margin-left: 4px; letter-spacing: 0.4px;
+       border: 1px solid var(--border); color: var(--muted); }
+.cap.MID { color: var(--sky); border-color: color-mix(in srgb, var(--sky) 45%, transparent); }
+.cap.SMALL { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, transparent); }
 .grade { display: inline-block; min-width: 24px; text-align: center; font-weight: 700; font-size: 11px;
          padding: 1px 6px; border-radius: 5px; }
 .grade.A { background: var(--up-bg); color: var(--up); }

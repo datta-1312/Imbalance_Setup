@@ -67,7 +67,7 @@ class AlertDispatcher:
         text = format_alert(e)
         rec = {
             "seq": e.seq, "type": e.alert, "kind": e.kind, "reason": e.reason, "ts": e.ts, "time": display_time(e),
-            "token": e.token, "display": e.display, "symbol": e.symbol, "direction": e.direction,
+            "token": e.token, "display": e.display, "symbol": e.symbol, "cap": e.cap, "direction": e.direction,
             "setup_id": e.setup_id, "grade": e.grade, "score": e.score, "provisional": e.provisional,
             "text": text, "sound": None if (muted or not cfg.alerts.sounds) else SOUNDS.get(e.alert),
             "muted": muted, "latency_ms": latency_ms, "dispatched_at": fmt_hms(now),

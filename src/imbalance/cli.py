@@ -97,7 +97,7 @@ async def cmd_demo(args) -> int:
         "params": {"max_daily_losses": 1000, "max_daily_loss_pct": 100.0, "max_open_positions": 50}}
     cfgm = ConfigManager(args.config, overlay=None, data=demo_overrides)
     day = _today()
-    u = synthetic_universe(day, args.stocks, seed=args.seed)
+    u = synthetic_universe(day, args.stocks, seed=args.seed, caps=True)
     market = SyntheticMarket(u, day, seed=args.seed, rate=args.rate, pattern_every_minutes=args.pattern_every)
     start = at(day, args.start)
     feed = SimulatedFeed(market.stream(at(day, "09:14", 50), at(day, "15:41")), speed=args.speed,
@@ -382,7 +382,7 @@ async def _ensure_session(rest) -> bool:
 
 async def cmd_universe(args) -> int:
     from .calendar import TradingCalendar
-    from .instruments import build_universe, load_ban_list, parse_instrument_master
+    from .instruments import build_universe, cap_counts, load_ban_list, load_cap_lists, parse_instrument_master
 
     cfg = ConfigManager(args.config).config
     if args.instruments:
@@ -401,11 +401,16 @@ async def cmd_universe(args) -> int:
         await rest.aclose()
     d = date.fromisoformat(args.date) if args.date else _today()
     ban, src = load_ban_list(cfg.universe, fetch=not args.offline)
-    u = build_universe(rows, d, TradingCalendar.from_config(cfg.calendar), ban, cfg.base_params(), cfg.universe)
+    caps, cap_src = load_cap_lists(cfg.universe, fetch=not args.offline)
+    u = build_universe(rows, d, TradingCalendar.from_config(cfg.calendar), ban, cfg.base_params(), cfg.universe,
+                       caps=caps)
     kinds: dict[str, int] = {}
     for i in u.instruments.values():
         kinds[i.kind.value] = kinds.get(i.kind.value, 0) + 1
-    print(f"{d}: {len(u.underlyings)} F&O stocks, instruments by kind {kinds}, banned ({src}): {sorted(u.banned)}")
+    fno = sum(1 for legs in u.underlyings.values() if "FUT" in legs)
+    print(f"{d}: {len(u.underlyings)} stocks ({fno} F&O, {len(u.underlyings) - fno} cash-only), "
+          f"instruments by kind {kinds}, banned ({src}): {sorted(u.banned)}")
+    print(f"cap sizes ({cap_src}): {cap_counts(u)}")
     if args.out:
         Path(args.out).write_text(json.dumps(u.to_dict(), indent=1), encoding="utf-8")
         print(f"wrote {args.out}")
@@ -696,7 +701,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="update: broker for days the screener did not record (needs today's login)")
     p.add_argument("--no-fetch", action="store_true", help="update: use recorded candles only")
     p.add_argument("--since", default=None, help="report/export: first signal day, YYYY-MM-DD")
-    p.add_argument("--by", default="stage", choices=["stage", "grade", "direction", "kind", "oi", "time"],
+    p.add_argument("--by", default="stage", choices=["stage", "grade", "direction", "kind", "cap", "oi", "time"],
                    help="report: how to group the setups")
     p.add_argument("--out", default="followup.csv", help="export: CSV file to write")
 
