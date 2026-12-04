@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import type { FollowupPayload, FollowupRecord, FollowupResult } from "../types";
-import { arrow, pctRaw, px } from "../format";
-import { Grade, Panel } from "./Tables";
+import { CAP_LABEL, arrow, pctRaw, px } from "../format";
+import { CapTag, Grade, Panel } from "./Tables";
 
-type GroupBy = "stage" | "grade" | "direction" | "kind" | "oi" | "time";
-type Filter = (r: { kind: string; grade: string | null; display: string }) => boolean;
+type GroupBy = "stage" | "grade" | "direction" | "kind" | "cap" | "oi" | "time";
+type Filter = (r: { kind: string; grade: string | null; display: string; cap?: string | null }) => boolean;
 
 const STAGE_LABEL: Record<string, string> = { S1: "Surge 1 only", PULLBACK: "Pullback", ARMED: "Armed", ENTRY: "Entry" };
-const GROUP_LABEL: Record<GroupBy, string> = { stage: "Stage", grade: "Grade", direction: "Direction", kind: "EQ / FUT", oi: "OI", time: "Time" };
+const GROUP_LABEL: Record<GroupBy, string> = { stage: "Stage", grade: "Grade", direction: "Direction", kind: "EQ / FUT", cap: "Cap size", oi: "OI", time: "Time" };
 const RESULTS: FollowupResult[] = ["T2", "T1", "STOP", "OPEN"];
 const RESULT_LABEL: Record<FollowupResult, string> = { T2: "T2", T1: "T1", STOP: "Stop", OPEN: "Open" };
-const ORDER: Record<string, number> = { "Surge 1 only": 0, Pullback: 1, Armed: 2, Entry: 3, A: 0, B: 1, C: 2, Long: 0, Short: 1 };
+const ORDER: Record<string, number> = { "Surge 1 only": 0, Pullback: 1, Armed: 2, Entry: 3, A: 0, B: 1, C: 2, Long: 0, Short: 1,
+  "Large cap": 0, "Mid cap": 1, "Small cap": 2 };
 const RANGES = [7, 30, 90];
 
 function timeBucket(hhmm: string): string {
@@ -30,6 +31,7 @@ function groupKey(r: FollowupRecord, by: GroupBy): string {
     case "grade": return r.grade ?? "–";
     case "direction": return r.direction > 0 ? "Long" : "Short";
     case "kind": return r.kind === "EQ" ? "EQ" : "FUT";
+    case "cap": return r.cap ? CAP_LABEL[r.cap] : "Not in NIFTY 500";
     case "oi": return r.features.oi_reading ?? "n/a";
     case "time": return r.time ? timeBucket(r.time) : "–";
   }
@@ -81,14 +83,14 @@ function toCsv(records: FollowupRecord[], horizon: number): string {
   const ks = Array.from({ length: horizon + 1 }, (_, k) => k);
   const feats = ["s1_turnover_cr", "s1_rvol", "s1_move_pct", "s1_buy_share", "oi_reading", "oi_change_pct", "cash_fut",
     "retracement", "pullback_candles", "pullback_turnover_ratio", "pullback_sell_share", "s2_rvol", "s2_turnover_cr"];
-  const head = ["date", "time", "symbol", "kind", "direction", "stage", "grade", "score", "end", "reference", "ref_price",
+  const head = ["date", "time", "symbol", "kind", "cap", "direction", "stage", "grade", "score", "end", "reference", "ref_price",
     "stop", "t1", "t2", ...ks.map((k) => `d${k}_close_pct`), "best_pct", "worst_pct", "first_hit", "first_hit_day", "status", ...feats];
   const cell = (v: unknown) => {
     if (v === null || v === undefined) return "";
     const s = String(v);
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const lines = records.map((r) => [r.date, r.time, r.display, r.kind, r.direction > 0 ? "long" : "short", STAGE_LABEL[r.stage],
+  const lines = records.map((r) => [r.date, r.time, r.display, r.kind, r.cap ?? "", r.direction > 0 ? "long" : "short", STAGE_LABEL[r.stage],
     r.grade, r.score, r.end_reason ?? r.end_state, r.ref.basis, r.ref.price, r.ref.stop, r.ref.t1, r.ref.t2,
     ...ks.map((k) => r.outcome.close_pct[k]), r.outcome.mfe_pct, r.outcome.mae_pct, r.outcome.result, r.outcome.result_day,
     r.status, ...feats.map((f) => r.features[f] as unknown)].map(cell).join(","));
@@ -129,7 +131,7 @@ export function FollowUp({ pass }: { pass: Filter }) {
   }, [load]);
 
   const horizon = data?.horizon ?? 5;
-  const records = useMemo(() => (data?.records ?? []).filter((r) => pass({ kind: r.kind, grade: r.grade, display: r.display })), [data, pass]);
+  const records = useMemo(() => (data?.records ?? []).filter((r) => pass({ kind: r.kind, grade: r.grade, display: r.display, cap: r.cap })), [data, pass]);
   const rows = useMemo(() => summarize(records, by, horizon), [records, by, horizon]);
   const cols = [...new Set([0, 1, 3, horizon])].filter((k) => k <= horizon).sort((a, b) => a - b);
   const allDays = Array.from({ length: horizon + 1 }, (_, k) => k);
@@ -227,7 +229,7 @@ export function FollowUp({ pass }: { pass: Filter }) {
                     <tr key={r.id} className="static">
                       <td className="sym">
                         <span className={`arr ${r.direction > 0 ? "up" : "down"}`}>{arrow(r.direction)}</span>
-                        {r.display.replace(/ FUT(-NEXT)?$/, "")} <span className="kind">{r.kind === "EQ" ? "EQ" : "FUT"}</span>
+                        {r.display.replace(/ FUT(-NEXT)?$/, "")} <span className="kind">{r.kind === "EQ" ? "EQ" : "FUT"}</span><CapTag cap={r.cap} />
                       </td>
                       <td>{dayLabel(r.date)}</td>
                       <td>{r.time}</td>

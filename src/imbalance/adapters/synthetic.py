@@ -334,20 +334,23 @@ def group_by_second(records: Iterable[Record]) -> Iterator[tuple[float, list[Rec
         yield cur, bucket
 
 
-def synthetic_universe(day: date, n_stocks: int = 40, seed: int = 7, with_futures: bool = True) -> Universe:
-    """A made-up F&O universe (tokens and symbols are fictional)."""
+def synthetic_universe(day: date, n_stocks: int = 40, seed: int = 7, with_futures: bool = True,
+                       caps: bool = False) -> Universe:
+    """A made-up F&O universe (tokens and symbols are fictional). With ``caps``, stocks are
+    tagged large / mid / small cap in a fixed 4:3:3 rotation."""
     rng = random.Random(seed)
     names = [f"STK{i:03d}" for i in range(1, n_stocks + 1)]
     instruments: dict[int, Instrument] = {}
     underlyings: dict[str, dict[str, int]] = {}
     for i, und in enumerate(names):
-        eq = Instrument(token=100_000 + i * 2, symbol=und, underlying=und, kind=Kind.EQ, tick_size=0.05)
+        cap = ("LARGE", "LARGE", "LARGE", "LARGE", "MID", "MID", "MID", "SMALL", "SMALL", "SMALL")[i % 10] if caps else None
+        eq = Instrument(token=100_000 + i * 2, symbol=und, underlying=und, kind=Kind.EQ, tick_size=0.05, cap=cap)
         instruments[eq.token] = eq
         entry = {"EQ": eq.token}
         if with_futures:
             fu = Instrument(token=100_001 + i * 2, symbol=f"{und}FUT", underlying=und, kind=Kind.FUT,
                             exchange="NFO", lot_size=rng.choice([250, 500, 700, 1000, 1500, 3000]),
-                            tick_size=0.05, series="current")
+                            tick_size=0.05, series="current", cap=cap)
             eq.linked_token, fu.linked_token = fu.token, eq.token
             instruments[fu.token] = fu
             entry["FUT"] = fu.token

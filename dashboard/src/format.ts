@@ -43,6 +43,9 @@ export const rupees = (x: number | null | undefined) =>
 
 export const arrow = (d: number) => (d > 0 ? "▲" : "▼");
 
+export const CAP_SHORT: Record<string, string> = { LARGE: "L", MID: "M", SMALL: "S" };
+export const CAP_LABEL: Record<string, string> = { LARGE: "Large cap", MID: "Mid cap", SMALL: "Small cap" };
+
 export const RULE_LABELS: Record<string, string> = {
   turnover_floor_cr: "Turnover ≥ floor (₹ cr)",
   rvol: "RVOL vs same-minute baseline",

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import type { Check, EventRecord, GradeDetail, InstrumentDetail, SetupRow, TradeRow } from "../types";
 import {
-  EXIT_LABELS, RULE_LABELS, STATUS_LABELS, arrow, cr, hm, hms, num, pct, px, qty, reasonLabel, rmult, rupees,
+  CAP_LABEL, EXIT_LABELS, RULE_LABELS, STATUS_LABELS, arrow, cr, hm, hms, num, pct, px, qty, reasonLabel, rmult, rupees,
   ruleValue, times,
 } from "../format";
 import { PriceChart, type Level, type Mark } from "./Chart";
@@ -87,6 +87,7 @@ function SetupSummary({ s }: { s: SetupRow }) {
     <section className="panel">
       <div className="panel-head"><span className="tag">Setup</span><h2>{s.state} · S1 {s.s1_time}</h2></div>
       <dl className="kv">
+        {s.cap && <><dt>Cap size</dt><dd>{CAP_LABEL[s.cap]}{s.paired === false ? " · cash only (not in F&O)" : ""}</dd></>}
         <dt>S1 turnover / RVOL</dt><dd>{cr(s.s1_turnover)} · {times(s.s1_rvol)}</dd>
         <dt>S1 {long ? "buy" : "sell"} share · move</dt><dd>{pct(s.s1_buy_share)} · {s.s1_move_pct == null ? "–" : `${(s.s1_move_pct * s.direction).toFixed(2)}%`}</dd>
         <dt>S1 open → close</dt><dd>{px(s.s1_ohlc?.open)} → {px(s.s1_ohlc?.close)}</dd>
@@ -108,7 +109,7 @@ function SetupSummary({ s }: { s: SetupRow }) {
         {s.basis?.close_pct != null && <>
           <dt>Futures basis at S1</dt>
           <dd>{s.basis.close_pct.toFixed(2)}% ({(s.basis.change_bp ?? 0) >= 0 ? "+" : ""}{(s.basis.change_bp ?? 0).toFixed(1)} bp in the candle)</dd></>}
-        <dt>Cash–futures</dt><dd>{s.cash_fut?.s2 ? "confirmed at S2" : s.cash_fut?.s1 ? `confirmed at S1${s.cash_fut.s1_late ? " (next minute)" : ""}` : "no"}</dd>
+        <dt>Cash–futures</dt><dd>{s.paired === false ? "n/a (no futures)" : s.cash_fut?.s2 ? "confirmed at S2" : s.cash_fut?.s1 ? `confirmed at S1${s.cash_fut.s1_late ? " (next minute)" : ""}` : "no"}</dd>
         {s.tags.length > 0 && <><dt>Tags</dt><dd>{s.tags.join(", ")}</dd></>}
       </dl>
     </section>

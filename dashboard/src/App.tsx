@@ -11,6 +11,8 @@ import { HealthModal, SettingsModal } from "./components/Modals";
 import { FollowUp } from "./components/FollowUp";
 
 type KindFilter = "ALL" | "EQ" | "FUT";
+type CapFilter = "ALL" | "LARGE" | "MID" | "SMALL";
+const CAP_FILTERS: [CapFilter, string][] = [["ALL", "All caps"], ["LARGE", "Large"], ["MID", "Mid"], ["SMALL", "Small"]];
 type View = "live" | "followup";
 const GRADE_RANK: Record<string, number> = { A: 3, B: 2, C: 1 };
 
@@ -36,6 +38,7 @@ export default function App() {
   const [theme, setTheme] = useState<string>(() =>
     load("imbalance.theme", window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark"));
   const [kind, setKind] = useState<KindFilter>(() => load("imbalance.kind", "ALL"));
+  const [capFilter, setCapFilter] = useState<CapFilter>(() => load("imbalance.cap", "ALL"));
   const [minGrade, setMinGrade] = useState<string>(() => load("imbalance.minGrade", "C"));
   const [view, setView] = useState<View>(() => load("imbalance.view", "live"));
   const [query, setQuery] = useState("");
@@ -50,6 +53,7 @@ export default function App() {
     save("imbalance.theme", theme);
   }, [theme]);
   useEffect(() => save("imbalance.kind", kind), [kind]);
+  useEffect(() => save("imbalance.cap", capFilter), [capFilter]);
   useEffect(() => save("imbalance.minGrade", minGrade), [minGrade]);
   useEffect(() => save("imbalance.view", view), [view]);
   useEffect(() => {
@@ -59,19 +63,20 @@ export default function App() {
     api.config().then((c) => setRvolMin(Number(c.params.surge_rvol_min) || 5)).catch(() => undefined);
   }, [snapshot?.config_version]);
 
-  const pass = useCallback((r: { kind: string; grade: string | null; display: string }) => {
+  const pass = useCallback((r: { kind: string; grade: string | null; display: string; cap?: string | null }) => {
     if (kind === "EQ" && r.kind !== "EQ") return false;
     if (kind === "FUT" && r.kind === "EQ") return false;
+    if (capFilter !== "ALL" && r.cap !== capFilter) return false;
     if (minGrade !== "C" && (GRADE_RANK[r.grade ?? "C"] ?? 1) < GRADE_RANK[minGrade]) return false;
     if (query && !r.display.toLowerCase().includes(query.toLowerCase())) return false;
     return true;
-  }, [kind, minGrade, query]);
+  }, [kind, capFilter, minGrade, query]);
 
   const surge1 = useMemo(() => (snapshot?.surge1 ?? []).filter(pass), [snapshot, pass]);
   const pullback = useMemo(() => (snapshot?.pullback ?? []).filter(pass)
     .sort((a, b) => (a.state === b.state ? 0 : a.state === "ARMED" ? -1 : 1)), [snapshot, pass]);
   const entries = useMemo(() => (snapshot?.entries ?? []).filter(pass), [snapshot, pass]);
-  const archive = useMemo(() => (snapshot?.archive ?? []).filter((r) => pass({ kind: r.kind, grade: r.grade, display: r.display })), [snapshot, pass]);
+  const archive = useMemo(() => (snapshot?.archive ?? []).filter((r) => pass({ kind: r.kind, grade: r.grade, display: r.display, cap: r.cap })), [snapshot, pass]);
 
   const openSetup = (r: SetupRow) => setDetail({ setupId: r.id, token: r.token });
   const openTrade = (t: TradeRow) => setDetail({ setupId: t.setup_id, token: t.token });
@@ -116,6 +121,11 @@ export default function App() {
             <button key={k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>{k === "ALL" ? "EQ + FUT" : `${k} only`}</button>
           ))}
         </div>
+        <div className="seg" role="group" aria-label="Cap size">
+          {CAP_FILTERS.map(([c, label]) => (
+            <button key={c} className={capFilter === c ? "on" : ""} onClick={() => setCapFilter(c)}>{label}</button>
+          ))}
+        </div>
         <div className="seg" role="group" aria-label="Minimum grade">
           {["C", "B", "A"].map((x) => (
             <button key={x} className={minGrade === x ? "on" : ""} onClick={() => setMinGrade(x)}>{x === "C" ? "All grades" : `${x}${x === "B" ? "+" : ""}`}</button>
@@ -154,7 +164,7 @@ export default function App() {
               Alerts only — no orders are placed. A volume footprint is not proof of an institution; all trading decisions remain yours.
             </div>
           </div>
-          <AlertFeed alerts={alerts} onOpen={openAlert} filter={(a) => !a.token || pass({ kind: a.display.includes("FUT") ? "FUT" : "EQ", grade: a.grade, display: a.display })} />
+          <AlertFeed alerts={alerts} onOpen={openAlert} filter={(a) => !a.token || pass({ kind: a.display.includes("FUT") ? "FUT" : "EQ", grade: a.grade, display: a.display, cap: a.cap })} />
         </div>
       )}
       <Toasts toasts={toasts} onOpen={openAlert} onDismiss={dismiss} />

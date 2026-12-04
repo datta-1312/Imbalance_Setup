@@ -48,6 +48,7 @@ log = logging.getLogger(__name__)
 
 STAGES = ("S1", "PULLBACK", "ARMED", "ENTRY")
 STAGE_LABELS = {"S1": "Surge 1 only", "PULLBACK": "Pullback", "ARMED": "Armed", "ENTRY": "Entry"}
+CAP_LABELS = {"LARGE": "Large cap", "MID": "Mid cap", "SMALL": "Small cap"}
 _STAGE_OF_STATE = {"SURGE_1": "S1", "PULLBACK": "PULLBACK", "ARMED": "ARMED", "ENTRY": "ENTRY"}
 END_STATES = ("INVALIDATED", "EXPIRED", "COMPLETED")
 RESULTS = ("T2", "T1", "STOP", "OPEN")
@@ -113,6 +114,7 @@ def _new_record(e: dict, v: dict, inst: dict | None) -> dict:
         "time": v.get("s1_time") or (e.get("time") or "")[:5],
         "token": e.get("token"), "symbol": e.get("symbol"), "display": display,
         "kind": inst.get("kind") or ("FUT" if " FUT" in display else "EQ"),
+        "cap": e.get("cap") or inst.get("cap"),
         "underlying": inst.get("underlying"), "expiry": inst.get("expiry"),
         "direction": e.get("direction") or 1, "stage": "S1",
         "grade": grade, "score": e.get("score"), "grades": {"S1": grade} if grade else {},
@@ -421,14 +423,14 @@ def _read_events(path: Path) -> list[dict]:
 
 
 def _day_instruments(data_dir: str | Path, day: date) -> dict[int, dict]:
-    """Kind, underlying and expiry of the day's instruments (saved by `imbalance live`)."""
+    """Kind, cap size, underlying and expiry of the day's instruments (saved by `imbalance live`)."""
     p = Path(data_dir) / "raw" / day.isoformat() / "universe.json"
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return {int(i["token"]): {"kind": i.get("kind"), "underlying": i.get("underlying"), "expiry": i.get("expiry")}
-            for i in raw.get("instruments", [])}
+    return {int(i["token"]): {"kind": i.get("kind"), "cap": i.get("cap"), "underlying": i.get("underlying"),
+                              "expiry": i.get("expiry")} for i in raw.get("instruments", [])}
 
 
 # --------------------------------------------------------------------------- summaries
@@ -447,10 +449,12 @@ GROUPS: dict[str, Callable[[dict], str]] = {
     "grade": lambda r: r.get("grade") or "–",
     "direction": lambda r: "Long" if r["direction"] > 0 else "Short",
     "kind": lambda r: r.get("kind") or "EQ",
+    "cap": lambda r: CAP_LABELS.get(r.get("cap"), "Not in NIFTY 500"),
     "oi": lambda r: r["features"].get("oi_reading") or "n/a",
     "time": lambda r: _time_bucket(r.get("time")),
 }
-_ORDER = {**{v: i for i, v in enumerate(STAGE_LABELS.values())}, "A": 0, "B": 1, "C": 2, "Long": 0, "Short": 1}
+_ORDER = {**{v: i for i, v in enumerate(STAGE_LABELS.values())}, **{v: i for i, v in enumerate(CAP_LABELS.values())},
+          "A": 0, "B": 1, "C": 2, "Long": 0, "Short": 1}
 
 
 def _mean(xs: list[float]) -> float | None:
@@ -519,7 +523,7 @@ def write_csv(records: list[dict], path: str | Path, horizon: int = 5) -> int:
     feats = ("s1_turnover_cr", "s1_rvol", "s1_move_pct", "s1_buy_share", "oi_reading", "oi_change_pct", "cash_fut",
              "retracement", "pullback_candles", "pullback_turnover_ratio", "pullback_sell_share", "s2_rvol",
              "s2_turnover_cr", "s2_oi_reading")
-    head = (["setup_id", "date", "time", "symbol", "kind", "direction", "stage", "grade", "score", "end_state",
+    head = (["setup_id", "date", "time", "symbol", "kind", "cap", "direction", "stage", "grade", "score", "end_state",
              "end_reason", "reference", "ref_price", "stop", "t1", "t2", "R"]
             + [f"d{k}_close_pct" for k in range(horizon + 1)] + [f"d{k}_close_r" for k in range(horizon + 1)]
             + ["best_pct", "worst_pct", "best_r", "worst_r", "first_hit", "first_hit_day", "same_candle",
@@ -533,7 +537,7 @@ def write_csv(records: list[dict], path: str | Path, horizon: int = 5) -> int:
         for r in records:
             o, ref, f, tr = r["outcome"], r["ref"], r["features"], r.get("trade") or {}
             pad = lambda xs: (list(xs) + [None] * (horizon + 1))[:horizon + 1]  # noqa: E731
-            w.writerow([r["id"], r["date"], r["time"], r["display"], r["kind"],
+            w.writerow([r["id"], r["date"], r["time"], r["display"], r["kind"], r.get("cap"),
                         "long" if r["direction"] > 0 else "short", STAGE_LABELS.get(r["stage"], r["stage"]),
                         r.get("grade"), r.get("score"), r.get("end_state"), r.get("end_reason"), ref["basis"],
                         ref["price"], ref["stop"], ref["t1"], ref["t2"], ref["R"]]
@@ -548,7 +552,8 @@ def write_csv(records: list[dict], path: str | Path, horizon: int = 5) -> int:
 
 def jsonable_record(r: dict) -> dict[str, Any]:
     """The record as sent to the dashboard."""
-    return {k: r.get(k) for k in ("id", "date", "time", "token", "display", "kind", "direction", "stage", "grade",
+    return {k: r.get(k) for k in ("id", "date", "time", "token", "display", "kind", "cap", "direction", "stage",
+                                  "grade",
                                   "score", "end_state", "end_reason", "ref", "outcome", "status", "horizon",
                                   "note", "features", "trade", "suppressed", "entry_time")} | {
         "days": [None if not x else {k: x.get(k) for k in ("d", "date", "close", "high", "low", "source", "missing")}

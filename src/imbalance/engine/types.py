@@ -125,6 +125,7 @@ class Event:
     token: int = 0
     symbol: str = ""
     display: str = ""
+    cap: str | None = None           # LARGE / MID / SMALL
     setup_id: str | None = None
     from_state: str | None = None
     to_state: str | None = None
@@ -149,6 +150,7 @@ class Event:
             "token": self.token,
             "symbol": self.symbol,
             "display": self.display,
+            "cap": self.cap,
             "setup_id": self.setup_id,
             "from": self.from_state,
             "to": self.to_state,

@@ -86,6 +86,8 @@ class Setup:
     last_close: float | None = None
     book: dict[str, Any] = field(default_factory=dict)
     basis: dict[str, Any] = field(default_factory=dict)
+    cap: str | None = None
+    paired: bool = True             # has a linked cash/futures leg (False for cash-only stocks)
 
     # -- helpers -------------------------------------------------------------
     def real(self, x: float | None) -> float | None:
@@ -134,7 +136,8 @@ class Setup:
             p_dist = (self.P - self.last_close) / abs(self.last_close) * 100.0
         return {
             "id": self.id, "token": self.token, "symbol": self.symbol, "display": self.display,
-            "kind": self.kind, "direction": self.direction, "state": self.state.value,
+            "kind": self.kind, "cap": self.cap, "paired": self.paired, "direction": self.direction,
+            "state": self.state.value,
             "s1_start": self.s1_start, "s1_time": fmt_hm(self.s1_start), "s1_confirmed_ts": self.s1_confirmed_ts,
             "s1_turnover": self.s1_turnover, "s1_rvol": self.s1_rvol, "s1_move_pct": self.s1_move_pct,
             "s1_buy_share": self.s1_buy_share,
@@ -206,7 +209,7 @@ class Tracker:
         if d is None:
             d = s.direction if s else 1
         return Event(kind=kind, ts=ts, token=self.inst.token, symbol=self.inst.symbol, display=self.inst.display,
-                     setup_id=s.id if s else None, direction=d, **kw)
+                     cap=self.inst.cap, setup_id=s.id if s else None, direction=d, **kw)
 
     def _transition(self, s: Setup, ts: float, frm: State, to: State, reason: str, alert: str | None,
                     values: dict[str, Any], grade: dict | None = None) -> Event:
@@ -417,7 +420,7 @@ class Tracker:
                   s1_rvol=full.metrics.get("rvol"), s1_buy_share=win.buy_share, s1_move_pct=full.metrics.get("move_pct"),
                   s1_window=k, leg_start=leg_start, H=win.high, h_start=c.start, floor=floor,
                   expire_at=win.start + p.setup_expiry_minutes * 60.0, oi_at_h=c.oi_close,
-                  last_close=win.close)
+                  last_close=win.close, cap=self.inst.cap, paired=self.inst.linked_token is not None)
         s.checks["s1"] = full.checks_dicts()
         s.s1_metrics = dict(full.metrics)
         # tags
@@ -775,7 +778,7 @@ class Tracker:
             "vwap": None if win.vwap is None else (1.0 if win.close > win.vwap else 0.0),
             "breakout": self._breakout(win, prev, ctx, p),
             "oi": OI_SURGE_SCORE.get(oi_reading) if (self.inst.is_future and oi_reading) else None,
-            "cash_fut": 1.0 if s.cash_fut.get("s1") else 0.0,
+            "cash_fut": self._cash_fut_score(1.0 if s.cash_fut.get("s1") else 0.0),
             "regime": regime_component(ctx.regime, s.direction, p),
             "book": book_component(win.total_buy_qty / win.total_sell_qty if win.total_sell_qty else None, g),
         }
@@ -790,7 +793,7 @@ class Tracker:
             "rvol": s1.get("rvol"), "buy_share": s1.get("buy_share"), "breakout": s1.get("breakout"),
             "vwap": None if vc.vwap is None else (1.0 if vc.close > vc.vwap else 0.0),
             "oi": OI_PULLBACK_SCORE.get(pb_oi) if (self.inst.is_future and pb_oi) else s1.get("oi"),
-            "cash_fut": 1.0 if s.cash_fut.get("s1") else 0.0,
+            "cash_fut": self._cash_fut_score(1.0 if s.cash_fut.get("s1") else 0.0),
             "dryup": ramp(p.pullback_max_turnover_ratio - s.pb_ratio, 0.0, p.pullback_max_turnover_ratio),
             "pullback_sell": None if s.pb_sell_share is None else (
                 1.0 if s.pb_sell_share <= p.pullback_max_sell_share_scored else 0.0),
@@ -821,13 +824,17 @@ class Tracker:
             "breakout": s1.get("breakout"),
             "vwap": None if vc.vwap is None else (1.0 if vc.close > vc.vwap else 0.0),
             "oi": oi_comp,
-            "cash_fut": cf,
+            "cash_fut": self._cash_fut_score(cf),
             "dryup": armed.get("dryup"),
             "pullback_sell": armed.get("pullback_sell"),
             "regime": regime_component(ctx.regime, s.direction, p),
             "book": book_component(vc.total_buy_qty / vc.total_sell_qty if vc.total_sell_qty else None, g),
         }
         return compute_score(comps, self._penalties(s), g, p)
+
+    def _cash_fut_score(self, value: float) -> float | None:
+        """Cash-futures confirmation counts only when the stock has both legs."""
+        return value if self.inst.linked_token is not None else None
 
     def _penalties(self, s: Setup) -> list[str]:
         mapping = {"block window": "block_window", "event day": "event_day", "index event": "index_event",

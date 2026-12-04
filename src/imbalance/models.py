@@ -34,6 +34,7 @@ class Instrument:
     scan_block_reason: str | None = None
     banned: bool = False
     rollover: bool = False       # inside the last N sessions before this future's expiry
+    cap: str | None = None       # LARGE / MID / SMALL from NSE index membership; None if in none of them
 
     @property
     def display(self) -> str:
